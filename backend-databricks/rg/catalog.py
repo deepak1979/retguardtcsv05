@@ -318,25 +318,39 @@ class Graph:
         return None
 
     def jurisdiction_expr(self, table: str, alias: str) -> str | None:
-        """SQL expression giving the upper-case country code of a row of `table` (alias `alias`), or None."""
+        """SQL expression giving the upper-case country code of a row of `table` (alias `alias`), or None.
+
+        FIX (was a real bug): a path of 2+ hops used to be built as nested correlated scalar subqueries -
+        one `SELECT MAX(...) FROM parent WHERE corr = outer` wrapped inside another, one level per hop.
+        Databricks SQL (Catalyst) rejects that shape outright with "[INTERNAL_ERROR] Unsupported
+        correlated subquery in (... = outer(...))" as soon as a second hop is involved (reproduced live:
+        a customer with policies/claims - the common case, not an edge case - sends premium_payment's
+        jurisdiction lookup two hops up through policy to customer, and erasure's build_plan() crashed
+        every time it tried to apply a country-scoped RETAIN rule to such a customer). Oracle (v04) never
+        hit this because its optimizer tolerates arbitrarily nested correlated subqueries; Spark SQL only
+        tolerates one level of correlation. Fixed by flattening every hop into plain JOINs inside a single
+        subquery, so only the outermost WHERE still correlates to `alias` - no SELECT nested inside
+        another SELECT's correlated predicate."""
         path = self.jurisdiction_path(table)
         if not path:
             return None
         edges, _, col = path
         ident = self.engine.ident
-
-        def build(i: int, outer: str) -> str:
-            if i == len(edges):
-                return f"{outer}.{ident(col)}"
-            e = edges[i]
-            a = f"j{i + 1}"
-            # MAX(...) is a no-op here (parent_column is a PK, so at most one row matches), but it's what
-            # tells Spark SQL this correlated subquery is a scalar aggregate - without it Databricks
-            # rejects the bare `SELECT ... FROM ... WHERE corr = outer` form with "correlated scalar
-            # subqueries must be aggregated" for any path more than one hop long.
-            return (f"(SELECT MAX({build(i + 1, a)}) FROM {ident(e['parent_table'])} {a} "
-                    f"WHERE {a}.{ident(e['parent_column'])} = {outer}.{ident(e['child_column'])})")
-        return f"UPPER(TRIM({build(0, alias)}))"
+        if not edges:
+            return f"UPPER(TRIM({alias}.{ident(col)}))"
+        aliases = [f"j{i + 1}" for i in range(len(edges))]
+        from_sql = f"{ident(edges[0]['parent_table'])} {aliases[0]}"
+        join_sql = " ".join(
+            f"JOIN {ident(edges[i]['parent_table'])} {aliases[i]} "
+            f"ON {aliases[i]}.{ident(edges[i]['parent_column'])} = {aliases[i - 1]}.{ident(edges[i]['child_column'])}"
+            for i in range(1, len(edges))
+        )
+        # MAX(...) is a no-op (parent_column is a PK, so at most one row matches) but still required -
+        # without it Databricks rejects the bare `SELECT ... WHERE corr = outer` form with "correlated
+        # scalar subqueries must be aggregated".
+        where_sql = f"{aliases[0]}.{ident(edges[0]['parent_column'])} = {alias}.{ident(edges[0]['child_column'])}"
+        subq = f"(SELECT MAX({aliases[-1]}.{ident(col)}) FROM {from_sql} {join_sql} WHERE {where_sql})".replace("  ", " ")
+        return f"UPPER(TRIM({subq}))"
 
     def jurisdiction_info(self, table: str) -> dict:
         path = self.jurisdiction_path(table)

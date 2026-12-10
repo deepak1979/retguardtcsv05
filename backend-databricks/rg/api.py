@@ -897,18 +897,23 @@ def erasure_samples(_: dict = Depends(editor)):
     exist in Unity Catalog via the Databricks engine, never in Lakebase/Postgres. Each lookup always
     raised (table not found), was silently swallowed by contextlib.suppress(Exception), and this
     endpoint returned an empty list every time. Switched to the DATABRICKS engine (source 1, same
-    default every other source_id-less call in this app uses - see remediation.source_id())."""
+    default every other source_id-less call in this app uses - see remediation.source_id()).
+
+    FIX (a second real bug, same symptom): each query also used Oracle's `FETCH FIRST n ROWS ONLY`
+    syntax, which Databricks SQL (Spark) rejects outright with PARSE_SYNTAX_ERROR - again swallowed by
+    contextlib.suppress(Exception) below, so this endpoint kept returning an empty list even after the
+    engine fix above. Switched to `LIMIT n`, which both engines understand."""
     out = []
     engine = engines.for_source(remediation.source_id())
     q = [("Customer with no contracts - expect a full delete",
           "SELECT email FROM CUSTOMER c WHERE email IS NOT NULL AND NOT EXISTS (SELECT 1 FROM POLICY p WHERE p.customer_id = c.customer_id) "
-          "AND NOT EXISTS (SELECT 1 FROM CLAIM l WHERE l.customer_id = c.customer_id) ORDER BY customer_id FETCH FIRST 1 ROWS ONLY"),
+          "AND NOT EXISTS (SELECT 1 FROM CLAIM l WHERE l.customer_id = c.customer_id) ORDER BY customer_id LIMIT 1"),
          ("Customer with policies and claims - expect anonymise, records retained",
           "SELECT email FROM CUSTOMER c WHERE email IS NOT NULL AND EXISTS (SELECT 1 FROM CLAIM l WHERE l.customer_id = c.customer_id) "
-          "ORDER BY customer_id FETCH FIRST 1 ROWS ONLY"),
+          "ORDER BY customer_id LIMIT 1"),
          ("Agent who sold policies - expect anonymise, business records retained",
           "SELECT email FROM AGENT a WHERE email IS NOT NULL AND EXISTS (SELECT 1 FROM POLICY p WHERE p.agent_id = a.agent_id) "
-          "ORDER BY agent_id FETCH FIRST 1 ROWS ONLY")]
+          "ORDER BY agent_id LIMIT 1")]
     for label, sql in q:
         with contextlib.suppress(Exception):
             v = engine.scalar(sql)
