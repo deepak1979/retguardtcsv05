@@ -167,7 +167,10 @@ def _real_samples(source_id: int, table: str, column: str, n: int = 3) -> list[s
     actually lives on. Never persisted anywhere - the caller puts them straight into the one prompt they are for."""
     engine = engines.for_source(source_id)
     col, tbl = engine.ident(column), engine.ident(table)
-    sql = f"SELECT DISTINCT {col} v FROM {tbl} WHERE {col} IS NOT NULL FETCH FIRST {int(n)} ROWS ONLY"
+    # LIMIT, not Oracle's FETCH FIRST n ROWS ONLY - this runs against the DATA-plane engine, which on
+    # Databricks (Spark SQL) rejects FETCH FIRST with a parse error (same bug class as rg/catalog.py's
+    # jurisdiction_expr() and rg/remediation.py's preview_rows() - see their fix notes).
+    sql = f"SELECT DISTINCT {col} v FROM {tbl} WHERE {col} IS NOT NULL LIMIT {int(n)}"
     rows = engine.query(sql)
     return [_display(r["v"]) for r in rows]
 

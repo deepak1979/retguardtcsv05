@@ -629,7 +629,10 @@ def preview_rows(task_id: int, limit: int = 20) -> dict:
 
     select = ", ".join(engine.ident(c) for c in picked)
     n = max(1, min(int(limit), 100))
-    sql = f"SELECT {select} FROM {engine.ident(table)} t WHERE {where} FETCH FIRST {n} ROWS ONLY"
+    # LIMIT, not Oracle's FETCH FIRST n ROWS ONLY - this runs against the DATA-plane engine, which on
+    # Databricks (Spark SQL) rejects FETCH FIRST with a parse error (same bug class as rg/catalog.py's
+    # jurisdiction_expr() and rg/llm.py's _real_samples() - see their fix notes).
+    sql = f"SELECT {select} FROM {engine.ident(table)} t WHERE {where} LIMIT {n}"
     rows = engine.query(sql)
     total = engine.scalar(f"SELECT COUNT(*) FROM {engine.ident(table)} t WHERE {where}")
     return {"table": table, "columns": picked, "masked_columns": masked,

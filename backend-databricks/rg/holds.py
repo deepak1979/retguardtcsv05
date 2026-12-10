@@ -99,24 +99,36 @@ def _path_to_root(graph: catalog.Graph, table: str, root: str, max_depth: int = 
 
 def _ancestor_value(graph: catalog.Graph, table: str, key_value, root: str, column: str) -> str | None:
     """Value of `column` on the `root` ancestor of the `table` row identified by `key_value` (None if the two
-    tables aren't connected, or the root has no such column)."""
+    tables aren't connected, or the root has no such column).
+
+    FIX (was a real bug - crashed 100% of the time, not an edge case): this used to nest one correlated
+    scalar subquery inside another, one level per hop (same anti-pattern as rg/catalog.py's
+    jurisdiction_expr(), see its fix notes) - and, unlike that function, never wrapped the result in
+    MAX(), so even the single-hop case (claim/policy -> customer, the common case for a legal hold placed
+    on anything but the root record) failed with "Correlated scalar subqueries must be aggregated".
+    Reproduced live: placing a hold on any claim or policy crashed every time in create_hold() below,
+    since it calls this unconditionally via _describe(). Fixed the same way: flatten every hop into plain
+    JOINs inside one subquery, so only the outermost WHERE still correlates to `outer` - no SELECT
+    nested inside another SELECT's correlated predicate - and keep the MAX() wrapper Databricks requires
+    even for a single aggregated hop."""
     if column not in graph.columns.get(root, {}):
         return None
     path = _path_to_root(graph, table, root)
     if path is None:
         return None
     engine = graph.engine
-
-    def build(i: int, outer: str) -> str:
-        if i == len(path):
-            return f"{outer}.{engine.ident(column)}"
-        e = path[i]
-        a = f"h{i + 1}"
-        return (f"(SELECT {build(i + 1, a)} FROM {engine.ident(e['parent_table'])} {a} "
-                f"WHERE {a}.{engine.ident(e['parent_column'])} = {outer}.{engine.ident(e['child_column'])})")
-    expr = build(0, "x")
-    pk = engine.ident(graph.pk[table])
-    row = engine.query_one(f"SELECT {expr} AS v FROM {engine.ident(table)} x WHERE x.{pk} = :k", {"k": key_value})
+    ident = engine.ident
+    aliases = [f"h{i + 1}" for i in range(len(path))]
+    from_sql = f"{ident(path[0]['parent_table'])} {aliases[0]}"
+    join_sql = " ".join(
+        f"JOIN {ident(path[i]['parent_table'])} {aliases[i]} "
+        f"ON {aliases[i]}.{ident(path[i]['parent_column'])} = {aliases[i - 1]}.{ident(path[i]['child_column'])}"
+        for i in range(1, len(path))
+    )
+    where_sql = f"{aliases[0]}.{ident(path[0]['parent_column'])} = x.{ident(path[0]['child_column'])}"
+    expr = f"(SELECT MAX({aliases[-1]}.{ident(column)}) FROM {from_sql} {join_sql} WHERE {where_sql})".replace("  ", " ")
+    pk = ident(graph.pk[table])
+    row = engine.query_one(f"SELECT {expr} AS v FROM {ident(table)} x WHERE x.{pk} = :k", {"k": key_value})
     return row["v"] if row else None
 
 
