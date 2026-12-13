@@ -306,3 +306,52 @@ rule" or "wipe everything" flows). All three are fixed and redeployed.
 
 Redeployed twice (one per fix, confirmed `RUNNING` both times via `databricks apps get`). Not yet
 re-verified live by clicking the buttons again - next step is confirming both in the real app.
+
+## Banking domain: enabled, and a service-principal permission gotcha
+
+The Insurance/Banking toggle (`core/domain.ts`) was already wired into Sources/Remediation/Documents/
+Lineage; this round enables it on the Sources page (it was shipped `disabled`) and extends the same
+`source_id -> domain` filtering to Findings, Policies (new nullable `rg_policy.domain` column + a domain
+picker on the policy form) and Erasure, closing the gap the app's own toast used to admit. A synthetic
+`retguard.banking` Unity Catalog schema (4 tables: customer/account/card/transaction, fabricated data,
+classifier-friendly column names) was seeded and registered as a second `RG_DATA_SOURCE` (domain =
+Banking), guarded in `seed.py` so it's never created twice.
+
+**Gotcha - discovering/scanning a new source from the live app wiped it back to zero**: `catalog.
+_persist_catalog()` wipes a source's `RG_CATALOG_TABLE`/`RG_CATALOG_COLUMN` rows and reinserts whatever
+the discovery query just read, in one transaction - correct in isolation, but it means a discovery that
+reads *zero* visible tables also *commits* zero tables. The deployed app runs as its own service
+principal (`databricks apps get retguard-v05` -> `service_principal_client_id`), and that principal had
+`SELECT`/`USE SCHEMA` on `retguard.data` (granted when the Insurance source was first set up) but only an
+inherited catalog-level `APPLY TAG` on `retguard.banking` - the new schema was created under my own user,
+never explicitly granted to the app's principal. So discovering/scanning Banking from the real app (not
+my own CLI session) silently found nothing and overwrote the catalog with nothing. **Fix**: grant the
+same privilege set on the new schema that the original source already has:
+
+```sql
+GRANT SELECT, USE SCHEMA, MODIFY, CREATE TABLE ON SCHEMA retguard.banking TO `<app-service-principal-id>`;
+```
+
+(see `ops/grant_source_schema_access.sql` for the reusable form). **Any future data source added to this
+app needs the same grant on its schema for the app's own service principal** - the source can be
+registered and even discovered/scanned successfully from a developer's own CLI session (full access)
+while still returning nothing - and quietly wiping any catalog the CLI session built - from inside the
+real deployed app. After granting access, `catalog.discover()` + a full scan were re-run to restore the
+catalog (4 tables, 28 columns) and findings (13).
+
+Redeploy commands used for this round (TCS workspace, profile `deepak-tcs`):
+
+```powershell
+databricks bundle deploy --profile deepak-tcs
+databricks bundle run retguard-v05 --profile deepak-tcs
+```
+
+Note: a bundle `deploy` only re-syncs changed files by diffing against the CLI's local sync-snapshot
+cache (`.databricks/bundle/dev/sync-snapshots`) - if the workspace copy of the bundle's files was ever
+deleted or edited outside the bundle (this happened once, when something external wiped the whole
+`/Workspace/retguard` tree), the cache still thinks everything matches and uploads nothing, so the next
+`bundle run` deploys a broken/incomplete source tree. If a deploy succeeds but the app immediately
+crashes with "app crashed unexpectedly", check that its deployed files are actually complete (e.g.
+`databricks workspace get-status <files-path>/app.py`) before assuming the code itself is at fault; if
+files are missing, delete `.databricks/bundle/dev/sync-snapshots` and `deployment.json` locally to force
+a full re-upload, then redeploy.
