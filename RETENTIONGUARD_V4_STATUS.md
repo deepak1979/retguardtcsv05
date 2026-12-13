@@ -407,4 +407,68 @@ could still show Insurance rows (or vice versa):
 - Deliberately left unfiltered: the audit log (`audit-log.ts`) - a cross-cutting system trail (logins,
   settings changes) that isn't cleanly attributable to one domain.
 
-Not yet done: replicating any of this (schema, policies, domain-filter fixes) to v04.
+Not yet done: replicating any of this (schema, policies, domain-filter fixes) to v04. (Note: this
+*was* done in a later round - see the next section.)
+
+## Banking DELETE/ARCHIVE test rules, the Evaluate-picker domain leak, and two latent rule bugs found along the way
+
+**Evaluate-picker domain leak** - `openEvalDialog()`'s "Evaluate selected..." dialog and the plain
+"Evaluate policies" button both called endpoints (`GET /api/evaluate/scope`, `POST /api/evaluate`) that
+ignored the domain toggle entirely: a Banking-toggled user could see, select and run Insurance-only
+rules (and vice versa). Fixed end to end:
+
+- `policy.active_rules()` now selects `p.domain` alongside the rule.
+- `remediation.evaluable_rules(domain=None)` filters by it (null-domain policies stay visible either
+  way, same `matches()` semantics as everywhere else in the app).
+- `remediation.evaluate(..., domain=None)` filters the *universe* of active rules it will even consider,
+  before `rule_ids`/`source_id` narrow further - so a plain "Evaluate policies" click while toggled to
+  Banking can no longer touch Insurance's rules just because they happened to be active.
+- `GET /api/evaluate/scope` and `POST /api/evaluate` both take a `domain` param now; `api.ts` and
+  `remediation.ts` pass `ds.label()` on every call site (`evaluate()`, `openEvalDialog()`,
+  `runSelected()`).
+
+**New Banking test rules** (`POL-BANK-004`, `POL-BANK-005`), added specifically so DELETE and ARCHIVE
+remediation can be exercised end to end, not just MASK/RETAIN/ANONYMIZE:
+
+- `POL-BANK-004` "Banking operational data minimisation" - DELETE, `transaction.txn_date`, 365 days.
+  147 of 153 transaction rows are currently old enough to trigger it.
+- `POL-BANK-005` "Expired card archival" - ARCHIVE, `card.expiry_date`, 0 days (archive as soon as
+  expired). 5 of 25 cards are currently expired. Deliberately *not* on `loan`/`loan_payment` - see the
+  bug below.
+- Verified live: `evaluate(domain='Banking')` raises real violations and proposes real PROPOSED tasks
+  for both (`RG_VIOLATION`/`RG_REMEDIATION_TASK`), and `preview_rows()` returns the actual matching rows
+  for each. The existing demo flow (approve -> execute -> verify) is unchanged and untested further here
+  since it was already exercised for Insurance's equivalent DELETE/ARCHIVE policies.
+
+**Bug found #1 - `POL-BANK-003`'s anchor column was the primary key, not a date.** Its ANONYMIZE rule on
+`beneficiary` used `anchor_column="beneficiary_id"` (an int PK) instead of a date column - `beneficiary`
+had no date column at all. Comparing a BIGINT PK against `current_date() - INTERVAL n DAYS` would error
+the moment this DRAFT policy was ever activated and evaluated. Fixed by adding `beneficiary.added_date`
+(backfilled from each row's parent `account.opened_date` + 60 days, giving a coherent "beneficiary added
+shortly after account opened" story) and pointing the rule at it. 14 of 19 beneficiaries are now
+genuinely >7 years old under this column.
+
+**Bug found #2 - every Banking RETENTION_EXPIRY/RETAIN rule had no `source_id`, so the engine's `or 1`
+fallback silently pointed them all at Insurance's source instead of Banking's.** `evaluate()`,
+`retained_cond()` and `evaluable_rules()` all default an unset `rule.source_id` to `1` - correct for
+Insurance's own rules (which also never set it explicitly) but wrong for every Banking rule added in the
+previous round (`POL-BANK-002` through `005`): their RETENTION_EXPIRY branch tried to query
+`transaction`/`loan_payment`/`card`/`beneficiary` against Insurance's `retguard.data` schema, which
+doesn't have those tables, and would have raised `TABLE_OR_VIEW_NOT_FOUND` the first time any of them
+ran. This had been latent since `POL-BANK-002` was first seeded - nothing had actually called
+`evaluate()` against it until this round. Fixed by setting `source_id=2` explicitly on every Banking
+RETENTION_EXPIRY/RETAIN rule, in `rg/seed.py` and directly on the five already-live rule rows
+(25-29).
+
+**Design note on why ARCHIVE targets `card` and not `loan_payment`**: `POL-BANK-002` already RETAINs
+`loan_payment` for 7 years (2555 days) via `retained_cond()`, which "outranks" any shorter-window
+RETENTION_EXPIRY action on the same table/source - so an ARCHIVE rule with a shorter window there would
+always be fully blocked, exactly the same precedence Insurance's own `POL-GEN-024` relies on (it archives
+`CLAIM_PAYMENT` at the *same* 2555-day threshold `POL-INS-001` retains it, so archival fires the moment
+retention protection lapses - not sooner). Matching that threshold on `loan_payment` would be correct but
+untestable today (none of the seeded `loan_payment` rows are within a year of 7 years old yet). `card`
+has no RETAIN rule at all and its `expiry_date` already has real rows in the past relative to today, so
+it produces genuine, immediately-testable ARCHIVE violations without the precedence conflict.
+
+Not yet done, as of this round: replicating the Evaluate-picker domain fix and the two new Banking test
+rules to v04.

@@ -112,9 +112,9 @@ export class Api {
   deleteRule(id: number) { return this.http.delete<Policy>(`/api/rules/${id}`); }
 
   // remediation
-  evaluateScope() { return this.http.get<EvaluableGroup[]>('/api/evaluate/scope'); }
-  evaluate(ruleIds?: number[], sourceId?: number | null) {
-    return this.http.post<EvaluateResult>('/api/evaluate', { rule_ids: ruleIds ?? null, source_id: sourceId ?? null });
+  evaluateScope(domain?: string) { return this.http.get<EvaluableGroup[]>('/api/evaluate/scope', { params: domain ? { domain } : {} }); }
+  evaluate(ruleIds?: number[], sourceId?: number | null, domain?: string) {
+    return this.http.post<EvaluateResult>('/api/evaluate', { rule_ids: ruleIds ?? null, source_id: sourceId ?? null, domain: domain ?? null });
   }
   violations() { return this.http.get<Violation[]>('/api/violations'); }
   tasks() { return this.http.get<Task[]>('/api/tasks'); }

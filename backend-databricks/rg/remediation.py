@@ -397,9 +397,13 @@ def _finding_source(table: str) -> int:
 
 
 # --------------------------------------------------------------------------- evaluation
-def evaluable_rules() -> list[dict]:
+def evaluable_rules(domain: str | None = None) -> list[dict]:
     """Policies and rules evaluate() can act on right now: active rules of active policies, valid for the active
     organisation (the same universe active_rules() resolves to). Used to build the selection picker.
+
+    `domain` ('Insurance'/'Banking'/None), same matching rule as everywhere else (core/domain.ts's
+    DomainScope.matches()): a policy with no domain set is offered under either toggle, so the picker
+    never shows the other domain's own policies while still offering the shared ones.
 
     Each rule carries the source it will actually run against, so the picker can show it: RETENTION_EXPIRY
     rules always target one fixed source_id (default 1, same fallback evaluate() uses) and target_table;
@@ -408,6 +412,8 @@ def evaluable_rules() -> list[dict]:
     source_names = {s["source_id"]: s["name"] for s in db.query("SELECT source_id, name FROM RG_DATA_SOURCE")}
     by_policy: dict[int, dict] = {}
     for r in policy.active_rules():
+        if domain and r.get("domain") and r["domain"] != domain:
+            continue
         p = by_policy.setdefault(r["policy_id"], {
             "policy_id": r["policy_id"], "policy_code": r["policy_code"], "policy_name": r["policy_name"],
             "data_category": r["data_category"], "scope_level": r.get("scope_level") or "GLOBAL",
@@ -422,7 +428,8 @@ def evaluable_rules() -> list[dict]:
     return sorted(by_policy.values(), key=lambda p: p["policy_code"])
 
 
-def evaluate(username: str, rule_ids: set[int] | None = None, source_id: int | None = None) -> dict:
+def evaluate(username: str, rule_ids: set[int] | None = None, source_id: int | None = None,
+            domain: str | None = None) -> dict:
     """rule_ids=None evaluates every active rule (the normal run). A set restricts evaluation to just those rules:
     only their violations are raised, resolved or turned into tasks - everything outside the selection is left as is.
 
@@ -431,7 +438,12 @@ def evaluate(username: str, rule_ids: set[int] | None = None, source_id: int | N
     (RG_RULE.source_id), so a non-matching rule is simply skipped entirely, same as being outside rule_ids.
     A MASK rule has no fixed source - its findings can span every source - so the rule itself still runs,
     but only the selected source's (source_id, table) groups raise/resolve violations; other sources'
-    existing violations for that same rule are left exactly as they were, not resolved as "no longer seen"."""
+    existing violations for that same rule are left exactly as they were, not resolved as "no longer seen".
+
+    domain restricts the *universe* of active rules evaluate() even considers, before rule_ids/source_id are
+    applied - same matches() semantics as evaluable_rules(): a rule whose policy has no domain set is always
+    in scope. This is what keeps a plain "Evaluate policies" run (rule_ids=None) from touching the other
+    domain's rules just because the toggle happened to be on Banking when the button was clicked."""
     graphs: dict[int, catalog.Graph] = {}
 
     def graph_for(sid: int) -> catalog.Graph:
@@ -440,6 +452,8 @@ def evaluate(username: str, rule_ids: set[int] | None = None, source_id: int | N
         return graphs[sid]
 
     all_rules = policy.active_rules()
+    if domain:
+        all_rules = [r for r in all_rules if not r.get("domain") or r["domain"] == domain]
     if rule_ids is not None:
         considered = [r for r in all_rules if r["rule_id"] in rule_ids]
         if not considered:

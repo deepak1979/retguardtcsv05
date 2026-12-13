@@ -826,18 +826,20 @@ def delete_rule(rule_id: int, user: dict = Depends(editor)):
 class EvaluateIn(BaseModel):
     rule_ids: Optional[list[int]] = None       # None = every active rule (the normal run); a list = just these rules
     source_id: Optional[int] = None            # None = every data source; an id = just that one (composes with rule_ids)
+    domain: Optional[str] = None               # None = every domain; 'Insurance'/'Banking' = only that domain's rules
 
 
 @app.get("/api/evaluate/scope")
-def evaluate_scope(_: dict = Depends(current_user)):
-    """Policies and rules the evaluation picker can offer: what evaluate() would act on right now."""
-    return remediation.evaluable_rules()
+def evaluate_scope(domain: Optional[str] = None, _: dict = Depends(current_user)):
+    """Policies and rules the evaluation picker can offer: what evaluate() would act on right now, scoped to
+    the toggled domain the same way every other list in the app is."""
+    return remediation.evaluable_rules(domain)
 
 
 @app.post("/api/evaluate")
 def evaluate(body: EvaluateIn, user: dict = Depends(editor)):
     ids = set(body.rule_ids) if body.rule_ids is not None else None
-    return _run(remediation.evaluate, user["username"], ids, body.source_id)
+    return _run(remediation.evaluate, user["username"], ids, body.source_id, body.domain)
 
 
 @app.get("/api/violations")

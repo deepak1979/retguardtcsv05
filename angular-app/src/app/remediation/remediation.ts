@@ -320,7 +320,7 @@ export class Remediation {
 
   evaluate() {
     this.busy.set('evaluate');
-    this.api.evaluate().subscribe({
+    this.api.evaluate(undefined, undefined, this.ds.label()).subscribe({
       next: (r) => {
         this.busy.set('');
         this.toasts.ok(`${r.open_violations} open violation(s), ${r.tasks_proposed} task(s) proposed, ${r.resolved} resolved`);
@@ -334,7 +334,7 @@ export class Remediation {
     this.evalDialog.set(true);
     this.evalLoading.set(true);
     this.evalSourceId.set(null);
-    this.api.evaluateScope().subscribe({
+    this.api.evaluateScope(this.ds.label()).subscribe({
       next: (groups) => {
         this.evalLoading.set(false);
         this.evalGroups.set(groups);
@@ -368,7 +368,7 @@ export class Remediation {
     const ids = [...this.evalSelected()];
     if (!ids.length) return;
     this.busy.set('evaluate');
-    this.api.evaluate(ids, this.evalSourceId()).subscribe({
+    this.api.evaluate(ids, this.evalSourceId(), this.ds.label()).subscribe({
       next: (r) => {
         this.busy.set('');
         this.evalDialog.set(false);

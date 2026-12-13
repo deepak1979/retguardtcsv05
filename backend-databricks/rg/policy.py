@@ -350,7 +350,7 @@ def delete_rule(rule_id: int, username: str) -> dict:
 def active_rules(trigger: str | None = None, action: str | None = None) -> list[dict]:
     """Active rules of ACTIVE policies, with their policy attached."""
     sql = ["SELECT r.*, p.data_category, p.policy_code, p.name AS policy_name, p.scope_level, p.region_id, p.country_id, "
-           "p.override_parent FROM RG_RULE r "
+           "p.override_parent, p.domain FROM RG_RULE r "
            "JOIN RG_POLICY p ON p.policy_id = r.policy_id WHERE p.status = 'ACTIVE' AND r.is_active = 1"]
     params: dict = {}
     if trigger:

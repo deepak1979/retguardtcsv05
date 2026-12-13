@@ -94,10 +94,10 @@ def ensure_banking_policy_packs() -> None:
                 "Statutory retention of loan and loan payment records after closure.", "GENERAL", "GENERAL", "ACTIVE")
     if p2:
         _rule(p2, 1, name="Retain loans for 7 years", trigger_event="ALWAYS", action="RETAIN", target_table="loan",
-              anchor_column="start_date", retention_days=2555,
+              anchor_column="start_date", retention_days=2555, source_id=2,
               description="Loan records are protected from deletion until start_date + 7 years.")
         _rule(p2, 2, name="Retain loan payments for 7 years", trigger_event="ALWAYS", action="RETAIN",
-              target_table="loan_payment", anchor_column="payment_date", retention_days=2555,
+              target_table="loan_payment", anchor_column="payment_date", retention_days=2555, source_id=2,
               description="Loan payment records are protected from deletion until payment_date + 7 years.")
 
     p3 = policy("POL-BANK-003", "Beneficiary screening data minimisation",
@@ -105,10 +105,30 @@ def ensure_banking_policy_packs() -> None:
                 "PII", "AML", "DRAFT")
     if p3:
         _rule(p3, 1, name="Anonymise beneficiaries on dormant accounts", trigger_event="RETENTION_EXPIRY",
-              action="ANONYMIZE", target_table="beneficiary", anchor_column="beneficiary_id", retention_days=2555,
-              anonymization_level="FULL",
-              description="Beneficiary name and IBAN are anonymised once the owning account has been dormant "
-                          "long enough that AML screening no longer needs them identifiable.")
+              action="ANONYMIZE", target_table="beneficiary", anchor_column="added_date", retention_days=2555,
+              anonymization_level="FULL", source_id=2,
+              description="Beneficiary name and IBAN are anonymised 7 years after being added, once AML "
+                          "screening no longer needs them identifiable.")
+
+    p4 = policy("POL-BANK-004", "Banking operational data minimisation",
+                "Deletes transaction records older than regulators require us to keep them available for "
+                "day-to-day servicing - a Banking equivalent of POL-OPS-001.", "GENERAL", "INTERNAL", "ACTIVE")
+    if p4:
+        _rule(p4, 1, name="Delete transactions after 1 year", trigger_event="RETENTION_EXPIRY", action="DELETE",
+              target_table="transaction", anchor_column="txn_date", retention_days=365, source_id=2,
+              description="Transaction records are redundant, outdated and trivial (ROT) a year after they "
+                          "post - deleted outright, unlike loan/loan_payment which POL-BANK-002 retains.")
+
+    p5 = policy("POL-BANK-005", "Expired card archival",
+                "Demo policy: archives card records once they have expired, then deletes them from the live "
+                "table. The exported JSON lands in the archive UC Volume - a Banking equivalent of the "
+                "insurance demo archive policy. Targets card rather than loan/loan_payment, which POL-BANK-002 "
+                "already retains for longer than any archive window could undercut.", "GENERAL", "INTERNAL", "ACTIVE")
+    if p5:
+        _rule(p5, 1, name="Archive cards once expired", trigger_event="RETENTION_EXPIRY", action="ARCHIVE",
+              target_table="card", anchor_column="expiry_date", retention_days=0, source_id=2,
+              description="Card rows are exported to the archive volume and removed from the live table "
+                          "as soon as their expiry_date has passed.")
 
 
 def sync_classifiers() -> None:
