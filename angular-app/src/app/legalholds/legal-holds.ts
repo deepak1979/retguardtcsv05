@@ -2,6 +2,7 @@ import { Component, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Api, errorMessage } from '../core/api';
 import { Auth } from '../core/auth';
+import { DomainScope } from '../core/domain';
 import { pretty, tone } from '../core/format';
 import { HoldCustomerHit, HoldRecord, HoldTree, LegalHold } from '../core/models';
 import { Toasts } from '../core/toast';
@@ -25,6 +26,10 @@ const IMPACT: Record<string, string> = {
         <div>
           <h1>Legal holds</h1>
           <p>Flag a customer, a policy or a claim as on hold (Y) or release it (N). Every remediation task and erasure request checks this register first.</p>
+        </div>
+        <div class="domain-toggle" role="group" aria-label="Domain">
+          <button type="button" class="domain-opt" [class.on]="domain() === 'INSURANCE'" (click)="ds.set('INSURANCE')">Insurance</button>
+          <button type="button" class="domain-opt" [class.on]="domain() === 'BANKING'" (click)="ds.set('BANKING')">Banking</button>
         </div>
       </div>
 
@@ -186,22 +191,30 @@ const IMPACT: Record<string, string> = {
     .seg .seg-y.on { background: var(--danger); color: #fff; }
     .seg .seg-n.on { background: #e2e8f0; color: #334155; }
     tr.held td { background: #fef2f2; }
+    .domain-toggle { display: flex; flex: none; border: 1px solid var(--border); border-radius: 999px; padding: 3px; background: #fff; }
+    .domain-opt { border: none; background: none; font: inherit; font-weight: 600; font-size: 13px; padding: 7px 16px; border-radius: 999px; cursor: pointer; color: var(--muted); }
+    .domain-opt.on { background: var(--primary); color: #fff; }
   `,
 })
 export class LegalHolds {
   private api = inject(Api);
   private toasts = inject(Toasts);
   auth = inject(Auth);
+  ds = inject(DomainScope);
+  domain = this.ds.domain;
+  private sourceDomains = signal<Map<number, string | null>>(new Map());
   pretty = pretty; tone = tone;
 
   q = signal('');
   lastQ = signal('');
   searching = signal(false);
   searched = signal(false);
-  hits = signal<HoldCustomerHit[]>([]);
+  private allHits = signal<HoldCustomerHit[]>([]);
+  hits = computed(() => this.allHits().filter((h) => this.ds.matches(this.sourceDomains().get(h.source_id))));
   tree = signal<HoldTree | null>(null);
   treeSourceId = signal(1);
-  holds = signal<LegalHold[]>([]);
+  private allHolds = signal<LegalHold[]>([]);
+  holds = computed(() => this.allHolds().filter((h) => this.ds.matches(this.sourceDomains().get(h.source_id))));
   filter = signal('ACTIVE');
   dialog = signal<Ask | null>(null);
   dialogError = signal('');
@@ -224,12 +237,15 @@ export class LegalHolds {
     return out;
   });
 
-  constructor() { this.loadRegister(); }
+  constructor() {
+    this.loadRegister();
+    this.api.sources().subscribe((s) => this.sourceDomains.set(new Map(s.map((x) => [x.source_id, x.domain]))));
+  }
 
   impact(table: string) { return IMPACT[table] ?? ''; }
   when(v: string | null | undefined) { return v ? v.slice(0, 16).replace('T', ' ') : ''; }
 
-  loadRegister() { this.api.holds(this.filter() || undefined).subscribe((h) => this.holds.set(h)); }
+  loadRegister() { this.api.holds(this.filter() || undefined).subscribe((h) => this.allHolds.set(h)); }
   setFilter(v: string) { this.filter.set(v); this.loadRegister(); }
 
   search() {
@@ -237,7 +253,11 @@ export class LegalHolds {
     if (q.length < 2) return;
     this.searching.set(true);
     this.api.holdCustomers(q).subscribe({
-      next: (h) => { this.searching.set(false); this.searched.set(true); this.lastQ.set(q); this.hits.set(h); if (h.length === 1) this.open(h[0].customer_id, h[0].source_id); },
+      next: (h) => {
+        this.searching.set(false); this.searched.set(true); this.lastQ.set(q); this.allHits.set(h);
+        const visible = h.filter((x) => this.ds.matches(this.sourceDomains().get(x.source_id)));
+        if (visible.length === 1) this.open(visible[0].customer_id, visible[0].source_id);
+      },
       error: (e) => { this.searching.set(false); this.toasts.error(errorMessage(e)); },
     });
   }
@@ -273,7 +293,7 @@ export class LegalHolds {
         this.toasts.ok(d.flag === 'Y' ? `Legal hold placed on ${d.label}` : `Legal hold released on ${d.label}`);
         const cur = this.tree();
         if (cur) this.open(+cur.customer.key, this.treeSourceId());
-        if (this.searched()) this.api.holdCustomers(this.lastQ()).subscribe((h) => this.hits.set(h));
+        if (this.searched()) this.api.holdCustomers(this.lastQ()).subscribe((h) => this.allHits.set(h));
         this.loadRegister();
       },
       error: (e) => { this.busy.set(false); this.dialogError.set(errorMessage(e)); },

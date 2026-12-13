@@ -1,8 +1,9 @@
-import { Component, computed, inject, signal } from '@angular/core';
+import { Component, computed, effect, inject, signal } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { Api, errorMessage } from '../core/api';
 import { pretty } from '../core/format';
 import { Branding } from '../core/branding';
+import { DomainScope } from '../core/domain';
 import { Dashboard as Dash } from '../core/models';
 
 @Component({
@@ -13,7 +14,11 @@ import { Dashboard as Dash } from '../core/models';
       <div class="page-head">
         <div>
           <h1>Data lifecycle overview</h1>
-          <p>From discovery to verified remediation, for {{ brand.name() }}'s insurance data.</p>
+          <p>From discovery to verified remediation, for {{ brand.name() }}'s {{ domain().toLowerCase() }} data.</p>
+        </div>
+        <div class="domain-toggle" role="group" aria-label="Domain">
+          <button type="button" class="domain-opt" [class.on]="domain() === 'INSURANCE'" (click)="ds.set('INSURANCE')">Insurance</button>
+          <button type="button" class="domain-opt" [class.on]="domain() === 'BANKING'" (click)="ds.set('BANKING')">Banking</button>
         </div>
       </div>
 
@@ -89,6 +94,9 @@ import { Dashboard as Dash } from '../core/models';
     </main>
   `,
   styles: `
+    .domain-toggle { display: flex; flex: none; border: 1px solid var(--border); border-radius: 999px; padding: 3px; background: #fff; }
+    .domain-opt { border: none; background: none; font: inherit; font-weight: 600; font-size: 13px; padding: 7px 16px; border-radius: 999px; cursor: pointer; color: var(--muted); }
+    .domain-opt.on { background: var(--primary); color: #fff; }
     .pipeline { display: grid; grid-template-columns: repeat(6, 1fr); gap: 12px; margin-bottom: 16px; }
     .stage { padding: 14px 16px; display: flex; flex-direction: column; gap: 2px; color: var(--text); position: relative; }
     .stage:hover { text-decoration: none; border-color: var(--primary); }
@@ -111,6 +119,8 @@ import { Dashboard as Dash } from '../core/models';
 })
 export class Dashboard {
   private api = inject(Api);
+  ds = inject(DomainScope);
+  domain = this.ds.domain;
   brand = inject(Branding);
   pretty = pretty;
   d = signal<Dash | null>(null);
@@ -144,6 +154,9 @@ export class Dashboard {
   });
 
   constructor() {
-    this.api.dashboard().subscribe({ next: (d) => this.d.set(d), error: (e) => this.error.set(errorMessage(e)) });
+    effect(() => {
+      const domain = this.ds.label();
+      this.api.dashboard(domain).subscribe({ next: (d) => this.d.set(d), error: (e) => this.error.set(errorMessage(e)) });
+    });
   }
 }

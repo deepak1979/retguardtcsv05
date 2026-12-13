@@ -40,6 +40,7 @@ def seed() -> None:
         _seed_policies()
     ensure_policy_packs()
     ensure_banking_domain()
+    ensure_banking_policy_packs()
 
 
 def ensure_banking_domain() -> None:
@@ -57,8 +58,57 @@ def ensure_banking_domain() -> None:
                                      "password": config.DATABRICKS_TOKEN,
                                      "schema_name": config.DBX_BANKING_SCHEMA.upper(), "domain": "Banking"},
                   "source_id")
-    # Tag the existing draft financial-data policy as Banking-only, now that policies carry a domain too.
+    # Tag pre-existing policies that are really domain-specific, now that policies carry a domain too -
+    # financial data protection is Banking-only; insurance-record retention and health data are
+    # Insurance-only. Everything else (PII masking, ops minimisation, region/country packs) stays NULL
+    # ("Both"), since those apply regardless of domain.
     db.execute("UPDATE RG_POLICY SET domain = 'Banking' WHERE policy_code = 'POL-FIN-001' AND domain IS NULL")
+    db.execute("UPDATE RG_POLICY SET domain = 'Insurance' WHERE policy_code IN ('POL-INS-001', 'POL-PHI-001') "
+               "AND domain IS NULL")
+
+
+def ensure_banking_policy_packs() -> None:
+    """Banking-only test policies, over the banking domain's own tables (see ensure_banking_domain) -
+    same "created once, identified by code" convention as ensure_policy_packs(). Gives the Banking
+    toggle real policies of its own to test evaluate/mask/retain against, instead of just the one
+    retroactively-tagged POL-FIN-001."""
+    admin = db.scalar("SELECT user_id FROM RG_USER WHERE username = 'admin'")
+
+    def policy(code, name, desc, cat, reg, status):
+        if db.scalar("SELECT COUNT(*) FROM RG_POLICY WHERE policy_code = :c", {"c": code}):
+            return None
+        return db.insert("RG_POLICY", {"policy_code": code, "name": name, "description": desc, "data_category": cat,
+                                       "regulation": reg, "status": status, "owner_user_id": admin,
+                                       "domain": "Banking"}, "policy_id")
+
+    p1 = policy("POL-BANK-001", "Banking payment data protection",
+                "Masks IBANs and card numbers found by the scanner across the banking domain.",
+                "FINANCIAL", "PCI_DSS", "ACTIVE")
+    if p1:
+        _rule(p1, 1, name="Always mask IBAN", trigger_event="ALWAYS", action="MASK", masking_method="PARTIAL",
+              enforcement_mode="VIEW", description="Beneficiary and account IBANs are masked whenever read or shared.")
+        _rule(p1, 2, name="Always mask card numbers", trigger_event="ALWAYS", action="MASK", masking_method="FULL",
+              enforcement_mode="VIEW", description="Card numbers are fully masked in every view.")
+
+    p2 = policy("POL-BANK-002", "Loan record retention",
+                "Statutory retention of loan and loan payment records after closure.", "GENERAL", "GENERAL", "ACTIVE")
+    if p2:
+        _rule(p2, 1, name="Retain loans for 7 years", trigger_event="ALWAYS", action="RETAIN", target_table="loan",
+              anchor_column="start_date", retention_days=2555,
+              description="Loan records are protected from deletion until start_date + 7 years.")
+        _rule(p2, 2, name="Retain loan payments for 7 years", trigger_event="ALWAYS", action="RETAIN",
+              target_table="loan_payment", anchor_column="payment_date", retention_days=2555,
+              description="Loan payment records are protected from deletion until payment_date + 7 years.")
+
+    p3 = policy("POL-BANK-003", "Beneficiary screening data minimisation",
+                "Draft: anonymise beneficiaries on closed/dormant accounts once no longer needed for AML screening.",
+                "PII", "AML", "DRAFT")
+    if p3:
+        _rule(p3, 1, name="Anonymise beneficiaries on dormant accounts", trigger_event="RETENTION_EXPIRY",
+              action="ANONYMIZE", target_table="beneficiary", anchor_column="beneficiary_id", retention_days=2555,
+              anonymization_level="FULL",
+              description="Beneficiary name and IBAN are anonymised once the owning account has been dormant "
+                          "long enough that AML screening no longer needs them identifiable.")
 
 
 def sync_classifiers() -> None:

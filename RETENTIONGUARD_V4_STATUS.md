@@ -355,3 +355,56 @@ crashes with "app crashed unexpectedly", check that its deployed files are actua
 `databricks workspace get-status <files-path>/app.py`) before assuming the code itself is at fault; if
 files are missing, delete `.databricks/bundle/dev/sync-snapshots` and `deployment.json` locally to force
 a full re-upload, then redeploy.
+
+## Banking domain: 9-table schema, test policies, and a full domain-leakage audit (TCS, v05)
+
+**Schema extension** - `retguard.banking` went from the original 4 tables (bank_customer/account/card/
+transaction, no FK constraints) to 9, with real Unity Catalog FK constraints so Lineage renders a
+genuinely connected graph instead of 4 disconnected nodes:
+
+- Added PK constraints retroactively to the original 4 tables (none had one - `ALTER TABLE ... ALTER
+  COLUMN ... SET NOT NULL` then `ADD CONSTRAINT pk_... PRIMARY KEY (...)`, required before any FK could
+  reference them).
+- New tables: `branch` (5 rows), `relationship_manager` (8, FK -> branch), `loan` (15, FK -> bank_customer
+  + branch), `loan_payment` (45, FK -> loan), `beneficiary` (19, FK -> account) - plus two backfilled FK
+  columns connecting the original tables into the same graph: `account.branch_id` and
+  `bank_customer.rm_id`.
+- Re-running `catalog.discover()` + a full scan afterwards: 9 tables, 57 columns, 7 real FK links, 2
+  inferred links, 21 findings (up from 4/28/0/0/13 before).
+
+**Test policies** (`rg/seed.py`'s new `ensure_banking_policy_packs()`, same idempotent
+"insert-if-code-missing" convention as `ensure_policy_packs()`): `POL-BANK-001` (mask IBAN/card number,
+ACTIVE), `POL-BANK-002` (7-year loan/loan-payment retention, ACTIVE), `POL-BANK-003` (anonymise
+beneficiaries on dormant accounts, DRAFT). Also retroactively tagged the pre-existing `POL-INS-001`
+(insurance record retention) and `POL-PHI-001` (health data protection) as `domain='Insurance'`, the same
+way `POL-FIN-001` was already tagged `Banking` - so both domains now have their own clearly-scoped
+policies rather than Banking leaning on one retroactively-tagged policy alone.
+
+**Domain-leakage audit** - the Findings/Policies/Erasure domain filters from the previous round covered
+only those three pages. Went through the rest of the app and fixed every other place a toggle to Banking
+could still show Insurance rows (or vice versa):
+
+- `/api/dashboard` (`rg/api.py`) - every KPI subquery (tables/columns cataloged, findings, active
+  policies/rules, open violations, remediation tasks, erasure requests, active holds) now takes a
+  `domain` query param and filters via `RG_DATA_SOURCE.domain` (for anything carrying `source_id`) or
+  `RG_POLICY.domain` directly. `last_scan` no longer always returns the single most recent scan job
+  across every source - it's filtered to the toggled domain's own sources. `dashboard.ts` got its own
+  domain toggle (the landing page didn't have one before) and refetches on toggle via an `effect()`.
+- Legal holds (`legal-holds.ts`) - the customer search register and hit list now filter by
+  `source_id -> domain`, same map-based pattern as Findings/Erasure. Note: the hold search/tree feature
+  itself (`rg/holds.py`'s `SUBJECT_MODEL`) is still declared for source_id=1 (Insurance) only - extending
+  it to Banking's customer/account/transaction shape is a separate, larger feature addition (the
+  module's docstring anticipates it: "adding a third source means adding one more SUBJECT_MODEL entry"),
+  not attempted here. The fix applied stops Insurance rows leaking into a Banking-toggled search; it
+  does not yet make Banking customers searchable there.
+- Documents' own PII findings list (`documents.ts`) - filtered by `doc_source_id -> domain`, same pattern.
+- Redaction and Search (`redaction.ts`, `search.ts`) - both pick a single document source from a dropdown;
+  that dropdown is now filtered by domain too, with a domain toggle added to each page, and the selected
+  source auto-corrects if it falls outside the newly-toggled domain.
+- Two stale toasts (`sources.ts`, `documents.ts`) that said "Findings/Policies/Erasure aren't domain-
+  filtered yet" / "Findings below stays unfiltered" were wrong after this and the previous round's fixes
+  - updated to "Everything in the app now shows only this domain's rows."
+- Deliberately left unfiltered: the audit log (`audit-log.ts`) - a cross-cutting system trail (logins,
+  settings changes) that isn't cleanly attributable to one domain.
+
+Not yet done: replicating any of this (schema, policies, domain-filter fixes) to v04.

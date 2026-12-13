@@ -1,8 +1,9 @@
-import { Component, DestroyRef, computed, inject, signal } from '@angular/core';
+import { Component, DestroyRef, computed, effect, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Api, errorMessage } from '../core/api';
 import { Auth } from '../core/auth';
 import { Confirms } from '../core/confirm';
+import { DomainScope } from '../core/domain';
 import { pretty, tone } from '../core/format';
 import { DocRedactionBatch, DocRedactionTask, DocSource } from '../core/models';
 import { Toasts } from '../core/toast';
@@ -20,6 +21,10 @@ import { Toasts } from '../core/toast';
              <span class="mono">PDFREDACTED</span> folder beside it.</p>
         </div>
         <div class="row" style="gap:10px;flex:none">
+          <div class="domain-toggle" role="group" aria-label="Domain">
+            <button type="button" class="domain-opt" [class.on]="domain() === 'INSURANCE'" (click)="ds.set('INSURANCE')">Insurance</button>
+            <button type="button" class="domain-opt" [class.on]="domain() === 'BANKING'" (click)="ds.set('BANKING')">Banking</button>
+          </div>
           @if (sources().length > 1) {
             <select [ngModel]="sourceId()" (ngModelChange)="pickSource($event)">
               @for (s of sources(); track s.doc_source_id) { <option [ngValue]="s.doc_source_id">{{ s.name }}</option> }
@@ -132,6 +137,9 @@ import { Toasts } from '../core/toast';
     </main>
   `,
   styles: `
+    .domain-toggle { display: flex; flex: none; border: 1px solid var(--border); border-radius: 999px; padding: 3px; background: #fff; }
+    .domain-opt { border: none; background: none; font: inherit; font-weight: 600; font-size: 13px; padding: 7px 16px; border-radius: 999px; cursor: pointer; color: var(--muted); }
+    .domain-opt.on { background: var(--primary); color: #fff; }
     .kpis { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-bottom: 20px; }
     .kpi { padding: 12px 18px; display: flex; flex-direction: column; } .kpi strong { font-size: 24px; }
     .small { font-size: 12.5px; }
@@ -143,9 +151,12 @@ export class Redaction {
   private toasts = inject(Toasts);
   private confirm = inject(Confirms);
   auth = inject(Auth);
+  ds = inject(DomainScope);
+  domain = this.ds.domain;
   pretty = pretty; tone = tone;
 
-  sources = signal<DocSource[]>([]);
+  private allSources = signal<DocSource[]>([]);
+  sources = computed(() => this.allSources().filter((s) => this.ds.matches(s.domain)));
   sourceId = signal<number | null>(null);
   tasks = signal<DocRedactionTask[]>([]);
   detail = signal<DocRedactionTask | null>(null);
@@ -169,6 +180,10 @@ export class Redaction {
 
   constructor() {
     this.loadSources();
+    effect(() => {
+      const visible = this.sources();
+      if (visible.length && !visible.some((x) => x.doc_source_id === this.sourceId())) this.pickSource(visible[0].doc_source_id);
+    });
     const timer = setInterval(() => {
       if (this.batchRunning() || this.wasBatchRunning) this.loadBatches();
     }, 1500);
@@ -177,12 +192,7 @@ export class Redaction {
 
   ts(v: string | null) { return v ? v.slice(0, 19).replace('T', ' ') : '—'; }
 
-  loadSources() {
-    this.api.docSources().subscribe((s) => {
-      this.sources.set(s);
-      if (s.length && !this.sourceId()) this.pickSource(s[0].doc_source_id);
-    });
-  }
+  loadSources() { this.api.docSources().subscribe((s) => this.allSources.set(s)); }
 
   pickSource(id: number) {
     this.sourceId.set(id);

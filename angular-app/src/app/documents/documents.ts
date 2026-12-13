@@ -252,8 +252,10 @@ export class Documents {
   domain = this.ds.domain;
   allSources = signal<DocSource[]>([]);
   sources = computed(() => this.allSources().filter((s) => this.ds.matches(s.domain)));
+  private docSourceDomains = computed(() => new Map(this.allSources().map((s) => [s.doc_source_id, s.domain])));
   scans = signal<DocScan[]>([]);
-  findings = signal<DocFinding[]>([]);
+  private allFindings = signal<DocFinding[]>([]);
+  findings = computed(() => this.allFindings().filter((f) => this.ds.matches(this.docSourceDomains().get(f.doc_source_id))));
   statusFilter = signal('');
   busy = signal('');
   scanning = computed(() => this.scans().some((s) => s.status === 'RUNNING' || s.status === 'QUEUED'));
@@ -343,7 +345,7 @@ export class Documents {
   setDomain(d: 'INSURANCE' | 'BANKING') {
     if (this.domain() === d) return;
     this.ds.set(d);
-    this.toasts.ok(`Switched to ${d === 'BANKING' ? 'Banking' : 'Insurance'}. Document sources now show only this domain's folders; Findings below stays unfiltered.`);
+    this.toasts.ok(`Switched to ${d === 'BANKING' ? 'Banking' : 'Insurance'}. Everything in the app now shows only this domain's rows.`);
   }
 
   loadScans() {
@@ -361,7 +363,7 @@ export class Documents {
 
   loadFindings() {
     const status = this.statusFilter();
-    this.api.docFindings(status ? { status } : {}).subscribe((f) => this.findings.set(f));
+    this.api.docFindings(status ? { status } : {}).subscribe((f) => this.allFindings.set(f));
   }
 
   discover(s: DocSource) {

@@ -396,8 +396,7 @@ export class Sources {
     this.ds.set(d);
     const visible = this.sources();
     if (visible.length && !visible.some((x) => x.source_id === this.catalogSourceId())) this.pickCatalogSource(visible[0].source_id);
-    this.toasts.ok(`Switched to ${d === 'BANKING' ? 'Banking' : 'Insurance'}. Data sources and Remediation now show only this ` +
-      `domain's rows; Findings, Policies and Erasure aren't domain-filtered yet.`);
+    this.toasts.ok(`Switched to ${d === 'BANKING' ? 'Banking' : 'Insurance'}. Everything in the app now shows only this domain's rows.`);
   }
 
   loadAll() {

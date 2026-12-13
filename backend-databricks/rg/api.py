@@ -399,34 +399,41 @@ def lookups(_: dict = Depends(current_user)):
 
 # --------------------------------------------------------------------------- dashboard
 @app.get("/api/dashboard")
-def dashboard(_: dict = Depends(current_user)):
+def dashboard(domain: str | None = None, _: dict = Depends(current_user)):
     active = "status IN ('AUTO', 'CONFIRMED')"
-    # a finding whose source_id no longer has an RG_DATA_SOURCE row is an orphan (e.g. a scan still writing
-    # after its source was deleted mid-run) - never count it, rather than rely on every deletion path having
+    # Scope every KPI to the toggled domain (core/domain.ts) the same way every other page does: a
+    # source/policy with no domain set stays visible under either toggle. Also excludes a finding whose
+    # source_id no longer has an RG_DATA_SOURCE row - an orphan (e.g. a scan still writing after its
+    # source was deleted mid-run) - never count it, rather than rely on every deletion path having
     # caught every in-flight writer.
-    live_source = "source_id IN (SELECT source_id FROM RG_DATA_SOURCE)"
+    d = domain if domain in ("Insurance", "Banking") else None
+    params = {"d": d} if d else {}
+    dom_clause = "(domain IS NULL OR domain = :d)" if d else "1=1"
+    live_source = f"source_id IN (SELECT source_id FROM RG_DATA_SOURCE WHERE {dom_clause})"
     kpi = db.query_one(f"""SELECT
-        (SELECT COUNT(*) FROM RG_CATALOG_TABLE) tables_cataloged,
-        (SELECT COUNT(*) FROM RG_CATALOG_COLUMN) columns_cataloged,
+        (SELECT COUNT(*) FROM RG_CATALOG_TABLE WHERE {live_source}) tables_cataloged,
+        (SELECT COUNT(*) FROM RG_CATALOG_COLUMN WHERE {live_source}) columns_cataloged,
         (SELECT COUNT(*) FROM RG_FINDING WHERE {active} AND category IN ('PII', 'PHI') AND {live_source}) sensitive_findings,
         (SELECT COUNT(*) FROM RG_FINDING WHERE status = 'NEEDS_REVIEW' AND {live_source}) needs_review,
         (SELECT COUNT(*) FROM RG_FINDING WHERE {active} AND category IN ('PII', 'PHI') AND protection <> 'NONE' AND {live_source}) sensitive_protected,
-        (SELECT COUNT(*) FROM RG_POLICY WHERE status = 'ACTIVE') active_policies,
-        (SELECT COUNT(*) FROM RG_RULE r JOIN RG_POLICY p ON p.policy_id = r.policy_id WHERE p.status = 'ACTIVE' AND r.is_active = 1) active_rules,
-        (SELECT COUNT(*) FROM RG_VIOLATION WHERE status = 'OPEN') open_violations,
-        (SELECT COUNT(*) FROM RG_REMEDIATION_TASK WHERE status = 'PROPOSED') tasks_awaiting_approval,
-        (SELECT COUNT(*) FROM RG_REMEDIATION_TASK WHERE status = 'EXECUTED' AND verified = 1) tasks_verified,
-        (SELECT COUNT(*) FROM RG_ERASURE_REQUEST) erasure_requests,
-        (SELECT COUNT(*) FROM RG_ERASURE_REQUEST WHERE status = 'EXECUTED' AND verified = 1) erasure_verified,
-        (SELECT COUNT(*) FROM RG_LEGAL_HOLD WHERE status = 'ACTIVE') active_holds""")
+        (SELECT COUNT(*) FROM RG_POLICY WHERE status = 'ACTIVE' AND {dom_clause}) active_policies,
+        (SELECT COUNT(*) FROM RG_RULE r JOIN RG_POLICY p ON p.policy_id = r.policy_id WHERE p.status = 'ACTIVE' AND r.is_active = 1 AND {dom_clause.replace('domain', 'p.domain')}) active_rules,
+        (SELECT COUNT(*) FROM RG_VIOLATION WHERE status = 'OPEN' AND {live_source}) open_violations,
+        (SELECT COUNT(*) FROM RG_REMEDIATION_TASK WHERE status = 'PROPOSED' AND {live_source}) tasks_awaiting_approval,
+        (SELECT COUNT(*) FROM RG_REMEDIATION_TASK WHERE status = 'EXECUTED' AND verified = 1 AND {live_source}) tasks_verified,
+        (SELECT COUNT(*) FROM RG_ERASURE_REQUEST WHERE {live_source}) erasure_requests,
+        (SELECT COUNT(*) FROM RG_ERASURE_REQUEST WHERE status = 'EXECUTED' AND verified = 1 AND {live_source}) erasure_verified,
+        (SELECT COUNT(*) FROM RG_LEGAL_HOLD WHERE status = 'ACTIVE' AND {live_source}) active_holds""", params)
     by_table = db.query(f"""SELECT table_name, COUNT(*) findings,
                             SUM(CASE WHEN protection = 'NONE' THEN 1 ELSE 0 END) unprotected,
                             SUM(CASE WHEN category = 'PHI' THEN 1 ELSE 0 END) health
                             FROM RG_FINDING WHERE {active} AND category IN ('PII', 'PHI') AND {live_source}
-                            GROUP BY table_name ORDER BY findings DESC""")
-    tasks = {r["status"]: r["n"] for r in db.query("SELECT status, COUNT(*) n FROM RG_REMEDIATION_TASK GROUP BY status")}
+                            GROUP BY table_name ORDER BY findings DESC""", params)
+    tasks = {r["status"]: r["n"] for r in
+             db.query(f"SELECT status, COUNT(*) n FROM RG_REMEDIATION_TASK WHERE {live_source} GROUP BY status", params)}
+    last_scan = db.query(f"SELECT * FROM RG_SCAN_JOB WHERE {live_source} ORDER BY scan_id DESC FETCH FIRST 1 ROWS ONLY", params)
     return {**kpi, "by_table": by_table, "tasks_by_status": tasks,
-            "last_scan": (scanner.list_scans(1) or [None])[0],
+            "last_scan": (last_scan or [None])[0],
             "recent_activity": db.query("SELECT ts, username, entity_type, action, details FROM RG_AUDIT_LOG "
                                         "ORDER BY audit_id DESC FETCH FIRST 8 ROWS ONLY")}
 

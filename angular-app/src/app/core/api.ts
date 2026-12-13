@@ -22,7 +22,7 @@ export class Api {
   private http = inject(HttpClient);
 
   lookups() { return this.http.get<Lookups>('/api/lookups'); }
-  dashboard() { return this.http.get<Dashboard>('/api/dashboard'); }
+  dashboard(domain?: string) { return this.http.get<Dashboard>('/api/dashboard', { params: domain ? { domain } : {} }); }
 
   // sources / catalog / scans
   sources() { return this.http.get<Source[]>('/api/sources'); }
