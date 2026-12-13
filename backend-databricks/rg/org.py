@@ -81,6 +81,8 @@ EXTRA_ORGANIZATION_SEED = [
      "banner_color": "#ffffff", "primary_color": "#4c9c2e"},
     {"code": "MUNICHRE", "name": "Munich Re", "tagline": "Reinsurance", "logo_url": "/logos/munichre.svg",
      "banner_color": "#ffffff", "primary_color": "#8f1b24"},
+    {"code": "ABNAMRO", "name": "ABN AMRO", "tagline": "Banking", "logo_url": "/logos/abnamro.png",
+     "banner_color": "#ffffff", "primary_color": "#00783c"},
 ]
 
 

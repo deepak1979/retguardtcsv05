@@ -3,6 +3,7 @@ import { FormsModule } from '@angular/forms';
 import { Api, errorMessage } from '../core/api';
 import { Auth } from '../core/auth';
 import { Confirms } from '../core/confirm';
+import { DomainScope } from '../core/domain';
 import { pct, pretty, tone } from '../core/format';
 import { Classifier, Finding, LlmOpinion, LlmSampleLevel, LlmSettings, Lookups, UcTaggingSettings, UcTaggingStats } from '../core/models';
 import { Toasts } from '../core/toast';
@@ -22,6 +23,10 @@ interface ClassifierDraft {
         <div>
           <h1>Classification findings</h1>
           <p>What the scanner believes each column contains, and how sure it is. Steward decisions survive re-scans.</p>
+        </div>
+        <div class="domain-toggle" role="group" aria-label="Domain">
+          <button type="button" class="domain-opt" [class.on]="domain() === 'INSURANCE'" (click)="ds.set('INSURANCE')">Insurance</button>
+          <button type="button" class="domain-opt" [class.on]="domain() === 'BANKING'" (click)="ds.set('BANKING')">Banking</button>
         </div>
         @if (llm(); as l) {
           <div class="llm-box">
@@ -291,6 +296,9 @@ interface ClassifierDraft {
     .small { font-size: 12.5px; }
     .samples { max-width: 200px; word-break: break-all; }
     .evidence { white-space: nowrap; }
+    .domain-toggle { display: flex; flex: none; border: 1px solid var(--border); border-radius: 999px; padding: 3px; background: #fff; }
+    .domain-opt { border: none; background: none; font: inherit; font-weight: 600; font-size: 13px; padding: 7px 16px; border-radius: 999px; cursor: pointer; color: var(--muted); }
+    .domain-opt.on { background: var(--primary); color: #fff; }
     tr.grp td { background: #f8fafc; padding: 8px 14px; border-top: 1px solid var(--border); }
     .llm-box { display: flex; align-items: center; gap: 12px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
     .llm-text { display: flex; flex-direction: column; line-height: 1.3; max-width: 300px; }
@@ -318,8 +326,14 @@ export class Findings {
   private toasts = inject(Toasts);
   private confirm = inject(Confirms);
   auth = inject(Auth);
+  ds = inject(DomainScope);
+  domain = this.ds.domain;
   pretty = pretty; tone = tone; pct = pct;
   statuses = ['AUTO', 'NEEDS_REVIEW', 'CONFIRMED', 'REJECTED', 'LOW', 'RESOLVED'];
+
+  // source_id -> domain ('Insurance'/'Banking'/null), so findings (which only carry source_id) can be
+  // filtered the same way Data sources filters its own list (core/domain.ts).
+  private sourceDomains = signal<Map<number, string | null>>(new Map());
 
   tab = signal<'findings' | 'classifiers'>('findings');
   rows = signal<Finding[]>([]);
@@ -330,9 +344,10 @@ export class Findings {
   q = signal('');
   error = signal('');
 
+  private domainRows = computed(() => this.rows().filter((f) => this.ds.matches(this.sourceDomains().get(f.source_id))));
   shown = computed(() => {
     const q = this.q().toLowerCase();
-    return this.rows().filter((f) => !q || `${f.table_name}.${f.column_name}`.toLowerCase().includes(q));
+    return this.domainRows().filter((f) => !q || `${f.table_name}.${f.column_name}`.toLowerCase().includes(q));
   });
   /** The library grouped by pack: global first, then each region, then each country. */
   groups = computed(() => {
@@ -350,7 +365,7 @@ export class Findings {
   });
 
   kpis = computed(() => {
-    const r = this.rows();
+    const r = this.domainRows();
     return [
       { label: 'Shown', value: r.length },
       { label: 'Auto-classified', value: r.filter((f) => f.status === 'AUTO').length },
@@ -379,6 +394,7 @@ export class Findings {
 
   constructor() {
     this.api.lookups().subscribe((l) => this.lookups.set(l));
+    this.api.sources().subscribe((s) => this.sourceDomains.set(new Map(s.map((x) => [x.source_id, x.domain]))));
     this.load();
     this.loadClassifiers();
     this.loadLlm();

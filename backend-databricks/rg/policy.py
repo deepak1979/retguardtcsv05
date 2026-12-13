@@ -221,9 +221,15 @@ def get_policy(policy_id: int) -> dict:
     return p
 
 
+def _norm_domain(v) -> str | None:
+    """Insurance/Banking (see core/domain.ts) or None (applies under either domain) - same nullable
+    convention as RG_DATA_SOURCE.domain, validated the same way api.py validates a source's domain."""
+    return v if v in ("Insurance", "Banking") else None
+
+
 def create_policy(d: dict, username: str) -> dict:
     d = {"description": "", "status": "DRAFT", "regulation": "INTERNAL", "effective_from": None, "scope_level": "GLOBAL",
-         "region_id": None, "country_id": None, "override_parent": 0, **d}
+         "region_id": None, "country_id": None, "override_parent": 0, "domain": None, **d}
     normalise_scope(d)
     if not d.get("policy_code"):
         n = (db.scalar("SELECT COALESCE(MAX(policy_id), 0) FROM RG_POLICY") or 0) + 1
@@ -235,7 +241,7 @@ def create_policy(d: dict, username: str) -> dict:
                                   "status": d["status"], "owner_user_id": owner,
                                   "effective_from": _date(d["effective_from"]), "scope_level": d["scope_level"],
                                   "region_id": d["region_id"], "country_id": d["country_id"],
-                                  "override_parent": d["override_parent"]}, "policy_id")
+                                  "override_parent": d["override_parent"], "domain": _norm_domain(d.get("domain"))}, "policy_id")
     audit(username, "policy", pid, "CREATE", d["name"])
     return get_policy(pid)
 
@@ -243,15 +249,15 @@ def create_policy(d: dict, username: str) -> dict:
 def update_policy(policy_id: int, d: dict, username: str) -> dict:
     cur = get_policy(policy_id)
     merged = {**{k: cur[k] for k in ("policy_code", "name", "description", "data_category", "regulation", "status",
-                                     "scope_level", "region_id", "country_id", "override_parent")},
-              **{k: v for k, v in d.items() if v is not None or k in ("region_id", "country_id")}}
+                                     "scope_level", "region_id", "country_id", "override_parent", "domain")},
+              **{k: v for k, v in d.items() if v is not None or k in ("region_id", "country_id", "domain")}}
     normalise_scope(merged)
     validate_policy(merged, policy_id)
     db.update("RG_POLICY", "policy_id", policy_id, {
         "policy_code": merged["policy_code"], "name": merged["name"], "description": merged["description"],
         "data_category": merged["data_category"], "regulation": merged["regulation"], "status": merged["status"],
         "scope_level": merged["scope_level"], "region_id": merged["region_id"], "country_id": merged["country_id"],
-        "override_parent": merged["override_parent"],
+        "override_parent": merged["override_parent"], "domain": _norm_domain(merged.get("domain")),
         "effective_from": _date(d["effective_from"]) if d.get("effective_from") else cur["effective_from"]})
     db.execute("UPDATE RG_POLICY SET version = version + 1, updated_at = now() WHERE policy_id = :i", {"i": policy_id})
     audit(username, "policy", policy_id, "UPDATE", merged["name"])

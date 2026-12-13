@@ -3,6 +3,7 @@ import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
 import { Api, errorMessage } from '../core/api';
 import { Auth } from '../core/auth';
+import { DomainScope } from '../core/domain';
 import { pretty } from '../core/format';
 import { Lookups, Policy } from '../core/models';
 import { Toasts } from '../core/toast';
@@ -18,9 +19,15 @@ import { PolicyForm } from './policy-form';
           <h1>Data retention policies</h1>
           <p>A policy governs one category of data. Its rules say what happens, when, and to which classified data.</p>
         </div>
-        @if (auth.canEdit()) {
-          <button class="btn btn-primary" (click)="creating.set(true)">＋ New policy</button>
-        }
+        <div class="row" style="gap:10px;flex:none">
+          <div class="domain-toggle" role="group" aria-label="Domain">
+            <button type="button" class="domain-opt" [class.on]="domain() === 'INSURANCE'" (click)="ds.set('INSURANCE')">Insurance</button>
+            <button type="button" class="domain-opt" [class.on]="domain() === 'BANKING'" (click)="ds.set('BANKING')">Banking</button>
+          </div>
+          @if (auth.canEdit()) {
+            <button class="btn btn-primary" (click)="creating.set(true)">＋ New policy</button>
+          }
+        </div>
       </div>
 
       <div class="kpis">
@@ -80,6 +87,7 @@ import { PolicyForm } from './policy-form';
                     <td>
                       <span class="badge" [class]="'badge s-' + (!p.scope_valid ? 'orange' : p.scope_level === 'GLOBAL' ? 'gray' : p.scope_level === 'REGION' ? 'blue' : 'teal')"
                             [title]="p.scope_valid ? '' : 'Scoped to another company or an inactive region or country, so it is not evaluated'">{{ p.scope_valid ? p.scope_label : 'Not in use' }}</span>
+                      @if (p.domain) { <div style="margin-top:4px"><span class="badge s-teal">{{ p.domain }}</span></div> }
                       @if (p.override_parent) { <div class="muted small">overrides parent</div> }
                     </td>
                     <td><span class="badge b-cat">{{ pretty(p.data_category) }}</span></td>
@@ -102,6 +110,9 @@ import { PolicyForm } from './policy-form';
     }
   `,
   styles: `
+    .domain-toggle { display: flex; flex: none; border: 1px solid var(--border); border-radius: 999px; padding: 3px; background: #fff; }
+    .domain-opt { border: none; background: none; font: inherit; font-weight: 600; font-size: 13px; padding: 7px 16px; border-radius: 999px; cursor: pointer; color: var(--muted); }
+    .domain-opt.on { background: var(--primary); color: #fff; }
     .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 16px; }
     .kpi { padding: 14px 18px; display: flex; flex-direction: column; }
     .kpi strong { font-size: 26px; }
@@ -115,6 +126,8 @@ export class PoliciesList {
   private router = inject(Router);
   private toasts = inject(Toasts);
   auth = inject(Auth);
+  ds = inject(DomainScope);
+  domain = this.ds.domain;
   pretty = pretty;
 
   policies = signal<Policy[]>([]);
@@ -128,9 +141,10 @@ export class PoliciesList {
   category = signal('');
   scopeFilter = signal('');
 
+  domainPolicies = computed(() => this.policies().filter((p) => this.ds.matches(p.domain)));
   filtered = computed(() => {
     const q = this.q().toLowerCase();
-    return this.policies().filter(
+    return this.domainPolicies().filter(
       (p) =>
         (!this.status() || p.status === this.status()) &&
         (!this.category() || p.data_category === this.category()) &&
@@ -140,7 +154,7 @@ export class PoliciesList {
   });
 
   kpis = computed(() => {
-    const p = this.policies();
+    const p = this.domainPolicies();
     return [
       { label: 'Policies', value: p.length },
       { label: 'Active', value: p.filter((x) => x.status === 'ACTIVE').length },

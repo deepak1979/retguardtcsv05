@@ -4,6 +4,7 @@ import { RouterLink } from '@angular/router';
 import { Api, errorMessage } from '../core/api';
 import { Auth } from '../core/auth';
 import { Confirms } from '../core/confirm';
+import { DomainScope } from '../core/domain';
 import { pretty, tone } from '../core/format';
 import { Candidate, ErasureRequest, LegalHold } from '../core/models';
 import { Toasts } from '../core/toast';
@@ -19,6 +20,10 @@ const STEPS = ['Request', 'Find the person', 'Plan', 'Approval', 'Erased'];
         <div>
           <h1>Erasure requests</h1>
           <p>GDPR Art. 17. Find the person across every classified PII column, plan the removal in dependency order, respect retention and legal holds, then verify.</p>
+        </div>
+        <div class="domain-toggle" role="group" aria-label="Domain">
+          <button type="button" class="domain-opt" [class.on]="domain() === 'INSURANCE'" (click)="ds.set('INSURANCE')">Insurance</button>
+          <button type="button" class="domain-opt" [class.on]="domain() === 'BANKING'" (click)="ds.set('BANKING')">Banking</button>
         </div>
       </div>
 
@@ -156,6 +161,9 @@ const STEPS = ['Request', 'Find the person', 'Plan', 'Approval', 'Erased'];
     </main>
   `,
   styles: `
+    .domain-toggle { display: flex; flex: none; border: 1px solid var(--border); border-radius: 999px; padding: 3px; background: #fff; }
+    .domain-opt { border: none; background: none; font: inherit; font-weight: 600; font-size: 13px; padding: 7px 16px; border-radius: 999px; cursor: pointer; color: var(--muted); }
+    .domain-opt.on { background: var(--primary); color: #fff; }
     .small { font-size: 12.5px; }
     .hint-box { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
     .sample { background: #f0fdfa; border: 1px solid #99f6e4; color: var(--primary-dark); border-radius: 8px; padding: 6px 10px; font: inherit; font-size: 12.5px; text-align: left; cursor: pointer; }
@@ -176,9 +184,15 @@ export class Erasure {
   private toasts = inject(Toasts);
   private confirm = inject(Confirms);
   auth = inject(Auth);
+  ds = inject(DomainScope);
+  domain = this.ds.domain;
   pretty = pretty; tone = tone; steps = STEPS;
 
-  requests = signal<ErasureRequest[]>([]);
+  // source_id -> domain ('Insurance'/'Banking'/null), so requests (which only carry source_id) can be
+  // filtered the same way Data sources filters its own list (core/domain.ts).
+  private sourceDomains = signal<Map<number, string | null>>(new Map());
+  private allRequests = signal<ErasureRequest[]>([]);
+  requests = computed(() => this.allRequests().filter((r) => this.ds.matches(this.sourceDomains().get(r.source_id))));
   detail = signal<ErasureRequest | null>(null);
   selectedId = signal<number | null>(null);
   holds = signal<LegalHold[]>([]);
@@ -198,12 +212,13 @@ export class Erasure {
   });
 
   constructor() {
+    this.api.sources().subscribe((s) => this.sourceDomains.set(new Map(s.map((x) => [x.source_id, x.domain]))));
     this.loadList();
     this.loadHolds();
     if (this.auth.canEdit()) this.api.erasureSamples().subscribe({ next: (s) => this.samples.set(s), error: () => {} });
   }
 
-  loadList() { this.api.erasures().subscribe((r) => this.requests.set(r)); }
+  loadList() { this.api.erasures().subscribe((r) => this.allRequests.set(r)); }
   loadHolds() { this.api.holds('ACTIVE').subscribe((h) => this.holds.set(h)); }
 
   select(id: number) {

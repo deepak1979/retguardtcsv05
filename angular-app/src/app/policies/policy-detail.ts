@@ -43,6 +43,7 @@ import { RuleForm } from './rule-form';
           <div><span class="muted">Data category</span><span class="badge b-cat">{{ pretty(p.data_category) }}</span></div>
           <div><span class="muted">Regulation</span><span class="badge b-reg">{{ pretty(p.regulation) }}</span></div>
           <div><span class="muted">Scope</span><span class="badge" [class]="'badge s-' + (!p.scope_valid ? 'orange' : p.scope_level === 'GLOBAL' ? 'gray' : p.scope_level === 'REGION' ? 'blue' : 'teal')">{{ p.scope_valid ? p.scope_label : 'Not in use' }}</span></div>
+          <div><span class="muted">Domain</span><span class="badge s-teal">{{ p.domain ?? 'Both' }}</span></div>
           <div><span class="muted">Owner</span><b>{{ p.owner }}</b></div>
           <div><span class="muted">Effective from</span><b>{{ p.effective_from ? p.effective_from.slice(0, 10) : '—' }}</b></div>
           <div><span class="muted">Last updated</span><b>{{ p.updated_at.slice(0, 19).replace('T', ' ') }}</b></div>

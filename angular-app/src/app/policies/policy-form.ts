@@ -2,6 +2,7 @@ import { Component, inject, input, output, signal } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { FormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
 import { Api, errorMessage } from '../core/api';
+import { DomainScope } from '../core/domain';
 import { pretty } from '../core/format';
 import { Lookups, Policy } from '../core/models';
 
@@ -56,6 +57,15 @@ import { Lookups, Policy } from '../core/models';
             </div>
           </div>
 
+          <div class="field">
+            <label for="pdm">Domain</label>
+            <select id="pdm" formControlName="domain">
+              <option [ngValue]="null">Both (Insurance and Banking)</option>
+              <option value="Insurance">Insurance only</option>
+              <option value="Banking">Banking only</option>
+            </select>
+          </div>
+
           <fieldset class="scope">
             <legend>Where it applies</legend>
             <div class="grid-2">
@@ -108,6 +118,7 @@ import { Lookups, Policy } from '../core/models';
 export class PolicyForm {
   private api = inject(Api);
   private fb = inject(FormBuilder).nonNullable;
+  private ds = inject(DomainScope);
   pretty = pretty;
 
   lookups = input.required<Lookups>();
@@ -122,6 +133,7 @@ export class PolicyForm {
     regulation: ['GDPR'],
     status: ['DRAFT'],
     effective_from: [''],
+    domain: [null as string | null],
     scope_level: ['GLOBAL'],
     region_id: [null as number | null],
     country_id: [null as number | null],
@@ -134,6 +146,9 @@ export class PolicyForm {
   ngOnInit() {
     const p = this.policy();
     if (p) this.form.patchValue({ ...p, description: p.description ?? '', effective_from: (p.effective_from ?? '').slice(0, 10), override_parent: !!p.override_parent });
+    // New policy: default to whichever domain is currently toggled app-wide (core/domain.ts), same
+    // convention as Documents' "Tagged as <domain>" create flow. Editable before saving either way.
+    else this.form.patchValue({ domain: this.ds.label() });
   }
 
   countriesOf(regionId: number) { return this.lookups().countries.filter((c) => c.region_id === regionId); }

@@ -70,6 +70,9 @@ DBX_HTTP_PATH = os.environ.get("DBX_HTTP_PATH", "/sql/1.0/warehouses/9ed46e1b64a
 DBX_CATALOG = os.environ.get("DBX_CATALOG", "retguard")
 DBX_SCHEMA = os.environ.get("DBX_SCHEMA", "data")
 DBX_APP_SCHEMA = os.environ.get("DBX_APP_SCHEMA", "app")
+# Second data-plane source for the Banking domain toggle (core/domain.ts) - a synthetic schema, same
+# shape/catalog as the Insurance one above, seeded by rg/seed.py's ensure_banking_domain().
+DBX_BANKING_SCHEMA = os.environ.get("DBX_BANKING_SCHEMA", "banking")
 
 # The schema that holds the scanned insurance (business) tables, for discovery/scan filtering - same
 # role config.SOURCE_SCHEMA played in v03, just always a Unity Catalog schema name here.

@@ -64,6 +64,7 @@ class PolicyIn(BaseModel):
     region_id: Optional[int] = None
     country_id: Optional[int] = None
     override_parent: bool = False
+    domain: Optional[str] = None
 
 
 class RuleIn(BaseModel):

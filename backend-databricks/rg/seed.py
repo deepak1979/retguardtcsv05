@@ -39,6 +39,26 @@ def seed() -> None:
     if not db.scalar("SELECT COUNT(*) FROM RG_POLICY"):
         _seed_policies()
     ensure_policy_packs()
+    ensure_banking_domain()
+
+
+def ensure_banking_domain() -> None:
+    """Second data-plane source for the Banking domain toggle (core/domain.ts) - a synthetic schema
+    (BANK_CUSTOMER/ACCOUNT/CARD/TRANSACTION, fabricated data), same shape as the one Insurance source
+    seeded above. Skipped if ANY source is already tagged Banking (not just this exact name) - a
+    deployment may already have its own Banking source registered by hand, and this must never add a
+    second one next to it. Needs RG_POLICY.domain to already exist (see ddl.MIGRATIONS), which
+    bootstrap.py guarantees by migrating before seeding."""
+    name = f"Banking Databricks ({config.DBX_CATALOG}.{config.DBX_BANKING_SCHEMA})"
+    if not db.scalar("SELECT COUNT(*) FROM RG_DATA_SOURCE WHERE domain = 'Banking'"):
+        db.insert("RG_DATA_SOURCE", {"name": name, "source_type": "DATABRICKS", "host": config.DATABRICKS_HOST,
+                                     "service_name": config.DBX_HTTP_PATH,
+                                     "username": f"{config.DBX_CATALOG}.{config.DBX_BANKING_SCHEMA}",
+                                     "password": config.DATABRICKS_TOKEN,
+                                     "schema_name": config.DBX_BANKING_SCHEMA.upper(), "domain": "Banking"},
+                  "source_id")
+    # Tag the existing draft financial-data policy as Banking-only, now that policies carry a domain too.
+    db.execute("UPDATE RG_POLICY SET domain = 'Banking' WHERE policy_code = 'POL-FIN-001' AND domain IS NULL")
 
 
 def sync_classifiers() -> None:

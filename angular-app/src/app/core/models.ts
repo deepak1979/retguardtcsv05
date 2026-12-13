@@ -23,6 +23,7 @@ export interface Policy {
   rules?: Rule[]; matched_findings?: MatchedFinding[];
   scope_level: string; region_id: number | null; country_id: number | null; override_parent: number;
   scope_label: string; scope_valid: boolean; covered_countries?: string[];
+  domain: string | null;
 }
 
 export interface PolicyInput {
@@ -88,7 +89,7 @@ export interface LineageEdge {
 export interface Catalog { tables: CatalogTable[]; lineage: LineageEdge[]; }
 
 export interface Finding {
-  finding_id: number; table_name: string; column_name: string; data_element: string; category: string;
+  finding_id: number; source_id: number; table_name: string; column_name: string; data_element: string; category: string;
   pii_class: string | null; confidence: number; name_hit: number; match_ratio: number | null;
   rows_sampled: number | null; status: string; protection: string; decided_by: string | null;
   samples: string | null;

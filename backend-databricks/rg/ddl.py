@@ -292,6 +292,9 @@ MIGRATIONS: list[tuple[str, str, str]] = [
     # safe to remove, versus a tag that was already there from a human or another process.
     ("rg_finding", "is_uc_tag_applied",
      "ALTER TABLE rg_finding ADD COLUMN is_uc_tag_applied SMALLINT DEFAULT 0 NOT NULL"),
+    # Which business domain (Insurance/Banking, see core/domain.ts) a policy applies to - nullable like
+    # rg_data_source.domain, so an existing policy with no value stays visible under either domain.
+    ("rg_policy", "domain", "ALTER TABLE rg_policy ADD COLUMN domain VARCHAR(20)"),
 ]
 
 
