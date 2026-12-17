@@ -83,6 +83,8 @@ EXTRA_ORGANIZATION_SEED = [
      "banner_color": "#ffffff", "primary_color": "#8f1b24"},
     {"code": "ABNAMRO", "name": "ABN AMRO", "tagline": "Banking", "logo_url": "/logos/abnamro.png",
      "banner_color": "#ffffff", "primary_color": "#00783c"},
+    {"code": "TRYGG", "name": "Trygg", "tagline": "Insurance", "logo_url": "/logos/trygg.svg",
+     "banner_color": "#ffffff", "primary_color": "#f0582c"},
 ]
 
 

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="200" height="60" viewBox="0 0 200 60">
+  <rect width="200" height="60" fill="#f0582c"/>
+  <circle cx="30" cy="30" r="14" fill="#ffffff"/>
+  <text x="56" y="39" font-family="Arial, Helvetica, sans-serif" font-size="26" font-weight="700" fill="#ffffff">Trygg</text>
+</svg>
