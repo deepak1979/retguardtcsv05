@@ -186,6 +186,9 @@ class PostgresEngine(Engine):
     def year_trunc(self, expr):
         return f"date_trunc('year', {expr})"
 
+    def rand_expr(self):
+        return "random()"
+
     def concat(self, *parts):
         return f"CONCAT({', '.join(parts)})"
 

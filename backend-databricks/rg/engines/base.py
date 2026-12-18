@@ -63,6 +63,13 @@ class Engine(abc.ABC):
         """The 1st of January of `expr`'s year."""
 
     @abc.abstractmethod
+    def rand_expr(self) -> str:
+        """A SQL expression that evaluates to a fresh random value per row - used only for
+        `ORDER BY {rand_expr()}` in a SAMPLE-mode scan (rg/scanner.py's _read_rows). Spark SQL's
+        rand() isn't universal - Snowflake has no rand() at all (RANDOM() instead) - discovered by
+        this exact failure the first time a scan ran against a real non-Databricks source."""
+
+    @abc.abstractmethod
     def concat(self, *parts: str) -> str: ...
 
     @abc.abstractmethod

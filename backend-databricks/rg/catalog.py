@@ -88,37 +88,49 @@ def _ansi_pk_fk(engine, prefix: str, sch: str, table_set: set[str]) -> tuple[dic
     engine here exposes (table_constraints / key_column_usage / referential_constraints) - identical
     SQL shape across Databricks, Snowflake and Postgres, only `prefix` differs (how far above
     'information_schema' this engine's namespace needs qualifying - e.g. "`catalog`." for Databricks,
-    "" for Postgres, which has no catalog level to cross)."""
-    pk_rows = engine.query(
-        f"SELECT kcu.table_name, kcu.column_name "
-        f"FROM {prefix}information_schema.table_constraints tc "
-        f"JOIN {prefix}information_schema.key_column_usage kcu "
-        f"  ON kcu.constraint_name = tc.constraint_name AND kcu.table_schema = tc.table_schema "
-        f"WHERE tc.table_schema = :s AND tc.constraint_type = 'PRIMARY KEY'", {"s": sch})
-    pk_cols: dict[str, list[str]] = {}
-    for p in pk_rows:
-        if p["table_name"] in table_set:
-            pk_cols.setdefault(p["table_name"], []).append(p["column_name"])
+    "" for Postgres, which has no catalog level to cross).
 
-    fk_rows = engine.query(
-        f"SELECT rc.constraint_name, kcu.table_name child_table, kcu.column_name child_column, "
-        f"       rc.unique_constraint_name "
-        f"FROM {prefix}information_schema.referential_constraints rc "
-        f"JOIN {prefix}information_schema.key_column_usage kcu "
-        f"  ON kcu.constraint_name = rc.constraint_name AND kcu.table_schema = rc.constraint_schema "
-        f"WHERE rc.constraint_schema = :s", {"s": sch})
-    parent_rows = engine.query(
-        f"SELECT constraint_name, table_name parent_table, column_name parent_column "
-        f"FROM {prefix}information_schema.key_column_usage WHERE table_schema = :s", {"s": sch})
-    parent_by_uc = {r["constraint_name"]: r for r in parent_rows}
-    fks = []
-    for f in fk_rows:
-        parent = parent_by_uc.get(f["unique_constraint_name"])
-        if parent:
-            fks.append({"child_table": f["child_table"], "child_column": f["child_column"],
-                       "parent_table": parent["parent_table"], "parent_column": parent["parent_column"]})
-    fks = [f for f in fks if f["child_table"] in table_set and f["parent_table"] in table_set]
-    return pk_cols, fks
+    Declared-constraint visibility is optional, not guaranteed: a real Snowflake account hit during
+    this engine's first live test rejected key_column_usage/table_constraints outright ("does not
+    exist or not authorized") despite the connecting role being ACCOUNTADMIN with full rights on
+    every table - some accounts/editions simply don't expose these views the way Databricks always
+    does. Declared FKs are a nice-to-have on top of _infer_lineage's name-matching fallback, never a
+    requirement for discovery to succeed, so any failure here degrades to "no declared constraints
+    found" (same empty-dict-on-failure shape _discover_databricks already uses for UC column tags)
+    instead of taking the whole discovery run down with it."""
+    try:
+        pk_rows = engine.query(
+            f"SELECT kcu.table_name, kcu.column_name "
+            f"FROM {prefix}information_schema.table_constraints tc "
+            f"JOIN {prefix}information_schema.key_column_usage kcu "
+            f"  ON kcu.constraint_name = tc.constraint_name AND kcu.table_schema = tc.table_schema "
+            f"WHERE tc.table_schema = :s AND tc.constraint_type = 'PRIMARY KEY'", {"s": sch})
+        pk_cols: dict[str, list[str]] = {}
+        for p in pk_rows:
+            if p["table_name"] in table_set:
+                pk_cols.setdefault(p["table_name"], []).append(p["column_name"])
+
+        fk_rows = engine.query(
+            f"SELECT rc.constraint_name, kcu.table_name child_table, kcu.column_name child_column, "
+            f"       rc.unique_constraint_name "
+            f"FROM {prefix}information_schema.referential_constraints rc "
+            f"JOIN {prefix}information_schema.key_column_usage kcu "
+            f"  ON kcu.constraint_name = rc.constraint_name AND kcu.table_schema = rc.constraint_schema "
+            f"WHERE rc.constraint_schema = :s", {"s": sch})
+        parent_rows = engine.query(
+            f"SELECT constraint_name, table_name parent_table, column_name parent_column "
+            f"FROM {prefix}information_schema.key_column_usage WHERE table_schema = :s", {"s": sch})
+        parent_by_uc = {r["constraint_name"]: r for r in parent_rows}
+        fks = []
+        for f in fk_rows:
+            parent = parent_by_uc.get(f["unique_constraint_name"])
+            if parent:
+                fks.append({"child_table": f["child_table"], "child_column": f["child_column"],
+                           "parent_table": parent["parent_table"], "parent_column": parent["parent_column"]})
+        fks = [f for f in fks if f["child_table"] in table_set and f["parent_table"] in table_set]
+        return pk_cols, fks
+    except Exception:
+        return {}, []
 
 
 def _infer_lineage(engine, tables: list[str], norm_cols: list[dict], pk_cols: dict[str, list[str]],

@@ -301,12 +301,13 @@ def _run(scan_id: int, source_id: int, mode: str, sample_size: int, only_tables:
 
 
 def _read_rows(engine, table: str, columns: list[str], mode: str, sample_size: int) -> list[tuple]:
-    """FULL = every row; SAMPLE = a random `sample_size` rows, via Spark SQL's rand(). Goes through this
-    source's own engine (rg/engines/registry.py), not a hardcoded shared connection."""
+    """FULL = every row; SAMPLE = a random `sample_size` rows, via each engine's own rand_expr()
+    (rg/engines/base.py) - not every dialect has Spark SQL's rand() (Snowflake doesn't). Goes through
+    this source's own engine (rg/engines/registry.py), not a hardcoded shared connection."""
     select = ", ".join(engine.ident(c) for c in columns)
     tbl = engine.ident(table)
     sql = f"SELECT {select} FROM {tbl}" if mode == "FULL" else \
-          f"SELECT {select} FROM {tbl} ORDER BY rand() LIMIT {int(sample_size)}"
+          f"SELECT {select} FROM {tbl} ORDER BY {engine.rand_expr()} LIMIT {int(sample_size)}"
     rows = engine.query(sql)
     lower_cols = [c.lower() for c in columns]
     return [tuple(r.get(lc) for lc in lower_cols) for r in rows]

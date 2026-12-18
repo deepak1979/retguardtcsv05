@@ -200,6 +200,9 @@ class DatabricksEngine(Engine):
     def year_trunc(self, expr):
         return f"date_trunc('YEAR', {expr})"
 
+    def rand_expr(self):
+        return "rand()"
+
     def concat(self, *parts):
         return f"concat({', '.join(parts)})"
 

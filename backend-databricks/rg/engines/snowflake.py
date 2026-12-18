@@ -214,6 +214,9 @@ class SnowflakeEngine(Engine):
     def year_trunc(self, expr):
         return f"DATE_TRUNC('YEAR', {expr})"
 
+    def rand_expr(self):
+        return "RANDOM()"   # Snowflake has no rand() - confirmed via a real "Unknown function RAND" error
+
     def concat(self, *parts):
         return f"CONCAT({', '.join(parts)})"
 
