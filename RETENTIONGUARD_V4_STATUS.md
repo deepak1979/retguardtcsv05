@@ -472,3 +472,72 @@ it produces genuine, immediately-testable ARCHIVE violations without the precede
 
 Not yet done, as of this round: replicating the Evaluate-picker domain fix and the two new Banking test
 rules to v04.
+
+## Snowflake and Postgres as external data-plane options (code-complete, not yet connection-tested)
+
+Built out two new Engine implementations (`rg/engines/snowflake.py`, `rg/engines/postgres.py`) alongside
+the existing Databricks one, so a RetentionGuard source can be governed data sitting in Snowflake or a
+generic Postgres database while the control plane (Lakebase, every RG_* table, the whole app) stays
+exactly where it is today. Requested explicitly as "build the backend + UI, we can't test against a real
+instance yet but will be able to shortly" - everything below is therefore code-complete and dry-run
+verified (dialect primitives rendered and checked by hand, bind-param translation checked, every module
+import-checked with the Snowflake driver deliberately NOT installed locally), but **not yet exercised
+against a live Snowflake account or Postgres server**.
+
+**What was built:**
+- `rg/engines/base.Engine`'s ~25-method dialect contract implemented twice more (SQL generation only -
+  none of `remediation.py`/`catalog.py`/`erasure.py`/`snapshot.py`'s actual governance logic changed).
+- `rg/catalog.py`: `_discover_snowflake()` / `_discover_postgres()`, reading each platform's own
+  ANSI-standard `information_schema` (table/column metadata, declared PK/FK via
+  `table_constraints`/`key_column_usage`/`referential_constraints`) - refactored the shared "infer FK
+  lineage from matching column names + a value-containment check" tail out of `_discover_databricks()`
+  into one `_infer_lineage()` helper so all three discovery functions share it instead of diverging.
+  `discover()` now dispatches by `source_type` via a small registry instead of always calling the
+  Databricks path.
+- `rg/engines/registry.py`: dispatches `DATABRICKS`/`SNOWFLAKE`/`POSTGRES` to the right Engine class.
+  Every non-Databricks import is lazy (inside the dispatch branch, not at module top) specifically so a
+  missing optional dependency can only ever break a lookup for that one source type - verified by
+  importing the whole `rg` package, including `rg.api`, with `snowflake-connector-python` deliberately
+  **not** installed: it imports cleanly, and every Databricks-path check below still passes.
+- `rg/connectors.py`: `SNOWFLAKE`/`POSTGRES` entries in `CONNECTOR_TYPES` (both `"live": true`, i.e. not
+  placeholder "coming soon" rows) plus their own `test_connection()` dispatch.
+- Angular "Add a data source" dialog: two new optional fields (Schema, Database) that render only for a
+  connector type that declares `schema_label`/`database_label` - Databricks' own form is untouched,
+  pixel-identical to before.
+- One new nullable column, `RG_DATA_SOURCE.database_name`, added via the existing `ddl.py` `MIGRATIONS`
+  mechanism (same pattern as the `is_uc_tag_applied`/`rg_policy.domain` migrations already in there) -
+  Snowflake's three-level `database.schema.table` namespace needed a fourth connection field beyond the
+  pre-existing host/port/service_name/schema_name/username/password; Postgres fits those six exactly
+  with no new column.
+- `requirements.txt`: added `snowflake-connector-python` (the one genuinely new dependency - Postgres
+  reuses the `psycopg` already pinned for Lakebase). Its import is lazy everywhere, so a failed install
+  of this one package cannot take down the Databricks path.
+
+**Field mapping** (see each engine module's own docstring for the full reasoning):
+- Snowflake: host=account identifier, service_name=warehouse, database_name=database, schema_name=schema,
+  username/password=login credentials. Pushdown classifier support (EMAIL/Luhn via SQL + a JavaScript UDF,
+  everything else via `REGEXP`) is wired up, matching a contract `rg/scanner.py` already had partially
+  stubbed for `"SNOWFLAKE"` before this module existed.
+- Postgres: host/port=real TCP endpoint, service_name=database, schema_name=schema (set as the
+  connection's `search_path`), username/password=login role. No pushdown in this first pass (left out of
+  `scanner.py`'s pushdown allow-list on purpose) - a Postgres source always falls back to the existing,
+  already-safe local-sample classification path, same as any column pushdown can't cover today. Needs
+  the `pgcrypto` extension for `hash_hex()` (MASK/ANONYMIZE's hashing option) - `_open()` tries
+  `CREATE EXTENSION IF NOT EXISTS pgcrypto` once per connection and swallows a permission failure rather
+  than blocking the connection, so DISCOVER/SCAN/DELETE/ARCHIVE never need it.
+
+**Explicitly NOT done in this round** (scope kept deliberately smaller given no test access):
+- Unity-Catalog-style native tag reconciliation for Snowflake (it has an analogous object-tagging
+  system; wiring it to feed `classification_source = UC_CONFIRMED/UC_OVERRIDE` is a clean follow-up,
+  not started).
+- Postgres classifier pushdown (see above - safe default, not a missing capability, just slower on a
+  very large Postgres table today).
+- The Angular "Demo data safety" snapshot/restore panel is still gated to `source_type === 'DATABRICKS'`
+  only - the underlying `create_table_as`/`insert_select`/`drop_table` primitives exist on both new
+  engines and would work, this is purely an unexercised-UI-surface caution, not a missing backend piece.
+
+**Before trusting this with real data**, once an instance is reachable: Test connection → Discover (one
+small schema) → a METADATA-only scan (no data read, just column-name matching) → a SAMPLE scan → one
+each of MASK, then ARCHIVE/DELETE, against disposable data, in that order - the same order recommended
+earlier in this file's "Oracle as a second engine" discussion, which this now actually implements for
+two different engines instead of being a hypothetical.

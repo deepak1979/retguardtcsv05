@@ -295,6 +295,13 @@ MIGRATIONS: list[tuple[str, str, str]] = [
     # Which business domain (Insurance/Banking, see core/domain.ts) a policy applies to - nullable like
     # rg_data_source.domain, so an existing policy with no value stays visible under either domain.
     ("rg_policy", "domain", "ALTER TABLE rg_policy ADD COLUMN domain VARCHAR(20)"),
+    # External data-plane engines beyond Databricks (rg/engines/snowflake.py, rg/engines/postgres.py):
+    # Snowflake needs a fourth connection coordinate alongside host/port/service_name/schema_name/username/
+    # password - its three-level namespace is database.schema.table, not Databricks' two-level
+    # catalog.schema, so there is nowhere left in the existing columns to pack it (Postgres and Databricks
+    # both still fit the pre-existing columns exactly - see each engine module's own docstring). Nullable
+    # and unused by every other source_type.
+    ("rg_data_source", "database_name", "ALTER TABLE rg_data_source ADD COLUMN database_name VARCHAR(120)"),
 ]
 
 

@@ -270,6 +270,16 @@ const MODES = [
               <label for="ssv">{{ selectedConnectorServiceLabel() }}</label>
               <input id="ssv" type="text" [ngModel]="newServiceName()" (ngModelChange)="newServiceName.set($event); testResult.set(null)" />
             </div>
+            @if (selectedConnectorDatabaseLabel() || selectedConnectorSchemaLabel()) {
+              <div class="grid-2">
+                @if (selectedConnectorDatabaseLabel(); as dl) {
+                  <div class="field"><label for="sdb">{{ dl }}</label><input id="sdb" type="text" [ngModel]="newDatabaseName()" (ngModelChange)="newDatabaseName.set($event); testResult.set(null)" /></div>
+                }
+                @if (selectedConnectorSchemaLabel(); as sl) {
+                  <div class="field"><label for="ssc">{{ sl }}</label><input id="ssc" type="text" [ngModel]="newSchemaName()" (ngModelChange)="newSchemaName.set($event); testResult.set(null)" /></div>
+                }
+              </div>
+            }
             <div class="grid-2">
               <div class="field"><label for="su">{{ selectedConnectorUsernameLabel() }}</label><input id="su" type="text" [ngModel]="newUsername()" (ngModelChange)="newUsername.set($event); testResult.set(null)" /></div>
               <div class="field"><label for="sw">{{ selectedConnectorPasswordLabel() }}</label><input id="sw" type="password" [ngModel]="newPassword()" (ngModelChange)="newPassword.set($event); testResult.set(null)" /></div>
@@ -359,6 +369,8 @@ export class Sources {
   newServiceName = signal('');
   newUsername = signal('');
   newPassword = signal('');
+  newSchemaName = signal('');
+  newDatabaseName = signal('');
   testResult = signal<ConnectionTestResult | null>(null);
   testing = signal(false);
   saving = signal(false);
@@ -369,9 +381,14 @@ export class Sources {
   selectedConnectorHostLabel = computed(() => this.selectedConnector()?.host_label ?? 'Host');
   selectedConnectorUsernameLabel = computed(() => this.selectedConnector()?.username_label ?? 'Username');
   selectedConnectorPasswordLabel = computed(() => this.selectedConnector()?.password_label ?? 'Password');
+  // Only Snowflake/Postgres set these - Databricks shows neither field, same layout as before they existed.
+  selectedConnectorSchemaLabel = computed(() => this.selectedConnector()?.schema_label ?? null);
+  selectedConnectorDatabaseLabel = computed(() => this.selectedConnector()?.database_label ?? null);
   canTestSource = computed(() =>
     !!this.newSourceName().trim() && !!this.newHost().trim() && !!this.newPort() && !!this.newServiceName().trim() &&
-    !!this.newUsername().trim() && !!this.newPassword().trim());
+    !!this.newUsername().trim() && !!this.newPassword().trim() &&
+    (!this.selectedConnectorSchemaLabel() || !!this.newSchemaName().trim()) &&
+    (!this.selectedConnectorDatabaseLabel() || !!this.newDatabaseName().trim()));
 
   table = computed<CatalogTable | undefined>(() => this.catalog()?.tables.find((t) => t.table_name === this.selected()));
   allTables = computed(() => this.scanDialogTables() ?? this.catalog()?.tables.map((t) => t.table_name) ?? []);
@@ -552,6 +569,7 @@ export class Sources {
   openAddSource() {
     this.newSourceType.set('DATABRICKS'); this.newSourceName.set(''); this.newHost.set('localhost');
     this.newPort.set(443); this.newServiceName.set(''); this.newUsername.set(''); this.newPassword.set('');
+    this.newSchemaName.set(''); this.newDatabaseName.set('');
     this.testResult.set(null);
     this.addSourceOpen.set(true);
     if (!this.connectorTypes().length) {
@@ -566,6 +584,7 @@ export class Sources {
   pickConnectorType(code: string) {
     this.newSourceType.set(code);
     this.newPort.set(this.connectorTypes().find((t) => t.code === code)?.default_port ?? null);
+    this.newSchemaName.set(''); this.newDatabaseName.set('');
     this.testResult.set(null);
   }
 
@@ -573,6 +592,8 @@ export class Sources {
     return {
       source_type: this.newSourceType(), host: this.newHost().trim(), port: this.newPort(),
       service_name: this.newServiceName().trim(), username: this.newUsername().trim(), password: this.newPassword(),
+      schema_name: this.selectedConnectorSchemaLabel() ? this.newSchemaName().trim() : null,
+      database_name: this.selectedConnectorDatabaseLabel() ? this.newDatabaseName().trim() : null,
     };
   }
 

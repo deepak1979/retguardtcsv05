@@ -13,6 +13,13 @@ databricks-sql-connector
 # AttributeError: 'WorkspaceClient' object has no attribute 'postgres') unless pinned explicitly here.
 databricks-sdk>=0.81.0
 
+# Snowflake external data-plane engine (rg/engines/snowflake.py) - the only genuinely NEW dependency
+# added for the Snowflake/Postgres data-plane work; Postgres reuses the psycopg already pinned above
+# (rg/engines/postgres.py). Imported lazily inside rg/engines/registry.py and snowflake.py itself, so a
+# missing/failed install of this package only ever breaks a SNOWFLAKE-type source lookup - it cannot
+# affect the DATABRICKS path, which never imports this module.
+snowflake-connector-python
+
 # PDF document governance (rg/docscan.py, rg/redact.py)
 pypdf
 pymupdf

@@ -100,6 +100,10 @@ class SourceTestIn(BaseModel):
     service_name: Optional[str] = None
     username: Optional[str] = None
     password: Optional[str] = None
+    # Snowflake/Postgres only (rg/engines/snowflake.py, rg/engines/postgres.py) - ignored for DATABRICKS,
+    # which still packs catalog.schema into `username` exactly as before these two were added.
+    schema_name: Optional[str] = None
+    database_name: Optional[str] = None
 
 
 class SourceCreateIn(SourceTestIn):
@@ -457,7 +461,7 @@ def source_connector_types(_: dict = Depends(current_user)):
 @app.post("/api/sources/test")
 def source_test(body: SourceTestIn, user: dict = Depends(admin)):
     result = connectors.test_connection(body.source_type, body.host, body.port, body.service_name,
-                                        body.username, body.password)
+                                        body.username, body.password, body.schema_name, body.database_name)
     audit(user["username"], "source", None, "TEST_CONNECTION",
           f"{body.source_type} {body.host}:{body.port}/{body.service_name or ''} -> "
           f"{'ok' if result['ok'] else 'failed: ' + result['message']}"[:490])
@@ -467,11 +471,16 @@ def source_test(body: SourceTestIn, user: dict = Depends(admin)):
 @app.post("/api/sources", status_code=201)
 def source_create(body: SourceCreateIn, user: dict = Depends(admin)):
     tested = connectors.test_connection(body.source_type, body.host, body.port, body.service_name,
-                                        body.username, body.password)
+                                        body.username, body.password, body.schema_name, body.database_name)
     domain = body.domain if body.domain in ("Insurance", "Banking") else None
+    # DATABRICKS packs "catalog.schema" into `username` and has always duplicated it into schema_name
+    # (DatabricksEngine parses `username` itself, but rg/catalog.py's jurisdiction/UI code reads
+    # schema_name directly) - Snowflake/Postgres send their own schema_name explicitly instead.
+    schema_name = body.username if body.source_type == "DATABRICKS" else body.schema_name
     source_id = db.insert("RG_DATA_SOURCE", {
         "name": body.name, "source_type": body.source_type, "host": body.host, "port": body.port,
-        "service_name": body.service_name, "schema_name": body.username, "username": body.username,
+        "service_name": body.service_name, "schema_name": schema_name, "database_name": body.database_name,
+        "username": body.username,
         "password": body.password, "status": "CONNECTED" if tested["ok"] else "NOT_VERIFIED", "domain": domain,
     }, "source_id")
     audit(user["username"], "source", source_id, "CREATE",

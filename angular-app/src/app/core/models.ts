@@ -46,19 +46,23 @@ export interface Lookups {
 // ---------------------------------------------------------------- sources, catalog, scans
 export interface Source {
   source_id: number; name: string; source_type: string; host: string; port: number; service_name: string;
-  schema_name: string; status: string; last_discovered_at: string | null; last_scan_at: string | null;
-  tables: number; columns: number; sourcesys: string | null; domain: string | null;
+  schema_name: string; database_name: string | null; status: string; last_discovered_at: string | null;
+  last_scan_at: string | null; tables: number; columns: number; sourcesys: string | null; domain: string | null;
   is_pushdown_enabled: boolean;
 }
 
 export interface ConnectorType {
   code: string; label: string; default_port: number; service_label: string; live: boolean;
   host_label?: string; username_label?: string; password_label?: string;
+  // Present only on a connector type that needs the extra field (Snowflake: both; Postgres: schema only;
+  // Databricks: neither) - see rg/connectors.py's CONNECTOR_TYPES.
+  schema_label?: string; database_label?: string;
 }
 
 export interface SourceConnectionInput {
   source_type: string; host: string | null; port: number | null; service_name: string | null;
   username: string | null; password: string | null; domain?: string | null;
+  schema_name?: string | null; database_name?: string | null;
 }
 
 export interface ConnectionTestResult { ok: boolean; message: string; detail: string | null; }

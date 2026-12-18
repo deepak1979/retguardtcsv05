@@ -32,11 +32,17 @@ def _norm_databricks_type(t: str) -> str:
     return t.upper()      # array/map/struct/binary etc. fall outside scanner.READ_TYPES - metadata-only is fine
 
 
+_DISCOVERERS = {}   # populated just below _discover_databricks/_discover_snowflake/_discover_postgres
+
+
 def discover(source_id: int, username: str | None = None) -> dict:
     src = db.query_one("SELECT * FROM RG_DATA_SOURCE WHERE source_id = :s", {"s": source_id})
     if not src:
         raise ValueError(f"Data source {source_id} not found")
-    return _discover_databricks(source_id, username)
+    fn = _DISCOVERERS.get(src["source_type"])
+    if fn is None:
+        raise ValueError(f"No discovery routine for source type {src['source_type']!r}")
+    return fn(source_id, username)
 
 
 def _persist_catalog(source_id: int, tables: list[str], cols: list[dict], counts: dict[str, int],
@@ -77,38 +83,16 @@ def _persist_catalog(source_id: int, tables: list[str], cols: list[dict], counts
     return {"tables": len(tables), "columns": len(cols), "fk_links": len(fks), "inferred_links": len(inferred)}
 
 
-def _discover_databricks(source_id: int, username: str | None = None) -> dict:
-    """A Databricks source is scoped to one catalog.schema (DatabricksEngine.catalog/.schema, set when
-    the source was added - see rg/engines/databricks.py), so table names are stored bare."""
-    engine = engines.for_source(source_id)
-    cat, sch = engine.catalog, engine.schema
-
-    # Unity Catalog reconciliation: a column tagged `pii_classification` (value = one of this app's own
-    # classifier codes, e.g. EMAIL, PHONE, FIRST_NAME ...) via Catalog Explorer or ALTER TABLE ... ALTER
-    # COLUMN ... SET TAGS is treated as that column's governing classification - see scanner._run. Column
-    # tags are a newer Unity Catalog feature and not every metastore has information_schema.column_tags,
-    # so a missing/erroring view just means "no UC classifications yet", not a failed discovery.
-    uc_tags: dict[tuple[str, str], str] = {}
-    try:
-        tag_rows = engine.query(
-            f"SELECT table_name, column_name, tag_value FROM {engine.ident(cat)}.information_schema.column_tags "
-            f"WHERE schema_name = :s AND lower(tag_name) = 'pii_classification'", {"s": sch})
-        uc_tags = {(r["table_name"], r["column_name"]): r["tag_value"] for r in tag_rows if r["tag_value"]}
-    except Exception:
-        uc_tags = {}
-
-    raw_cols = engine.query(
-        f"SELECT table_name, column_name, data_type, is_nullable, ordinal_position "
-        f"FROM {engine.ident(cat)}.information_schema.columns "
-        f"WHERE table_schema = :s ORDER BY table_name, ordinal_position", {"s": sch})
-    tables = sorted({c["table_name"] for c in raw_cols})
-    tables = [t for t in tables if not any(t.upper().startswith(p) for p in config.EXCLUDED_TABLE_PREFIXES)]
-    table_set = set(tables)
-
+def _ansi_pk_fk(engine, prefix: str, sch: str, table_set: set[str]) -> tuple[dict[str, list[str]], list[dict]]:
+    """PRIMARY KEY columns and resolved FK edges via the ANSI-standard information_schema views every
+    engine here exposes (table_constraints / key_column_usage / referential_constraints) - identical
+    SQL shape across Databricks, Snowflake and Postgres, only `prefix` differs (how far above
+    'information_schema' this engine's namespace needs qualifying - e.g. "`catalog`." for Databricks,
+    "" for Postgres, which has no catalog level to cross)."""
     pk_rows = engine.query(
         f"SELECT kcu.table_name, kcu.column_name "
-        f"FROM {engine.ident(cat)}.information_schema.table_constraints tc "
-        f"JOIN {engine.ident(cat)}.information_schema.key_column_usage kcu "
+        f"FROM {prefix}information_schema.table_constraints tc "
+        f"JOIN {prefix}information_schema.key_column_usage kcu "
         f"  ON kcu.constraint_name = tc.constraint_name AND kcu.table_schema = tc.table_schema "
         f"WHERE tc.table_schema = :s AND tc.constraint_type = 'PRIMARY KEY'", {"s": sch})
     pk_cols: dict[str, list[str]] = {}
@@ -119,13 +103,13 @@ def _discover_databricks(source_id: int, username: str | None = None) -> dict:
     fk_rows = engine.query(
         f"SELECT rc.constraint_name, kcu.table_name child_table, kcu.column_name child_column, "
         f"       rc.unique_constraint_name "
-        f"FROM {engine.ident(cat)}.information_schema.referential_constraints rc "
-        f"JOIN {engine.ident(cat)}.information_schema.key_column_usage kcu "
+        f"FROM {prefix}information_schema.referential_constraints rc "
+        f"JOIN {prefix}information_schema.key_column_usage kcu "
         f"  ON kcu.constraint_name = rc.constraint_name AND kcu.table_schema = rc.constraint_schema "
         f"WHERE rc.constraint_schema = :s", {"s": sch})
     parent_rows = engine.query(
         f"SELECT constraint_name, table_name parent_table, column_name parent_column "
-        f"FROM {engine.ident(cat)}.information_schema.key_column_usage WHERE table_schema = :s", {"s": sch})
+        f"FROM {prefix}information_schema.key_column_usage WHERE table_schema = :s", {"s": sch})
     parent_by_uc = {r["constraint_name"]: r for r in parent_rows}
     fks = []
     for f in fk_rows:
@@ -133,19 +117,17 @@ def _discover_databricks(source_id: int, username: str | None = None) -> dict:
         if parent:
             fks.append({"child_table": f["child_table"], "child_column": f["child_column"],
                        "parent_table": parent["parent_table"], "parent_column": parent["parent_column"]})
-
-    norm_cols = [{"table_name": c["table_name"], "column_name": c["column_name"],
-                 "data_type": _norm_databricks_type(c["data_type"]), "data_length": None,
-                 "nullable": c["is_nullable"] == "YES",
-                 "is_pk": c["column_name"] in pk_cols.get(c["table_name"], []),
-                 "ordinal": c["ordinal_position"],
-                 "uc_classification": uc_tags.get((c["table_name"], c["column_name"]))}
-                for c in raw_cols if c["table_name"] in table_set]
-    counts = {t: engine.scalar(f"SELECT COUNT(*) FROM {engine.ident(t)}") for t in tables}
-
     fks = [f for f in fks if f["child_table"] in table_set and f["parent_table"] in table_set]
-    fk_keys = {(f["child_table"], f["child_column"]) for f in fks}
-    fk_parents = {f["parent_table"] for f in fks}
+    return pk_cols, fks
+
+
+def _infer_lineage(engine, tables: list[str], norm_cols: list[dict], pk_cols: dict[str, list[str]],
+                   fk_keys: set[tuple[str, str]], fk_parents: set[str]) -> list[dict]:
+    """A column with the same name as another table's (single-column) primary key, whose values all
+    exist there, counts as an inferred FK - catches derived/denormalised tables (e.g. a reporting-mart
+    table with no declared constraint) that the ANSI constraint views above can't see. Engine-agnostic:
+    only uses the generic query/scalar/ident primitives, so every discovery function shares this one
+    implementation instead of three copies of the same loop."""
     inferred = []
     single_pk = {t: cs[0] for t, cs in pk_cols.items() if len(cs) == 1}
     for t in tables:
@@ -167,7 +149,155 @@ def _discover_databricks(source_id: int, username: str | None = None) -> dict:
                 if ratio >= 0.95:
                     inferred.append({"child_table": t, "child_column": c["column_name"], "parent_table": parent,
                                      "parent_column": pk, "confidence": round(ratio, 3)})
+    return inferred
+
+
+def _discover_databricks(source_id: int, username: str | None = None) -> dict:
+    """A Databricks source is scoped to one catalog.schema (DatabricksEngine.catalog/.schema, set when
+    the source was added - see rg/engines/databricks.py), so table names are stored bare."""
+    engine = engines.for_source(source_id)
+    cat, sch = engine.catalog, engine.schema
+    prefix = f"{engine.ident(cat)}."
+
+    # Unity Catalog reconciliation: a column tagged `pii_classification` (value = one of this app's own
+    # classifier codes, e.g. EMAIL, PHONE, FIRST_NAME ...) via Catalog Explorer or ALTER TABLE ... ALTER
+    # COLUMN ... SET TAGS is treated as that column's governing classification - see scanner._run. Column
+    # tags are a newer Unity Catalog feature and not every metastore has information_schema.column_tags,
+    # so a missing/erroring view just means "no UC classifications yet", not a failed discovery. Neither
+    # Snowflake nor Postgres gets this reconciliation pass (yet) - see _discover_snowflake/_discover_postgres.
+    uc_tags: dict[tuple[str, str], str] = {}
+    try:
+        tag_rows = engine.query(
+            f"SELECT table_name, column_name, tag_value FROM {prefix}information_schema.column_tags "
+            f"WHERE schema_name = :s AND lower(tag_name) = 'pii_classification'", {"s": sch})
+        uc_tags = {(r["table_name"], r["column_name"]): r["tag_value"] for r in tag_rows if r["tag_value"]}
+    except Exception:
+        uc_tags = {}
+
+    raw_cols = engine.query(
+        f"SELECT table_name, column_name, data_type, is_nullable, ordinal_position "
+        f"FROM {prefix}information_schema.columns "
+        f"WHERE table_schema = :s ORDER BY table_name, ordinal_position", {"s": sch})
+    tables = sorted({c["table_name"] for c in raw_cols})
+    tables = [t for t in tables if not any(t.upper().startswith(p) for p in config.EXCLUDED_TABLE_PREFIXES)]
+    table_set = set(tables)
+
+    pk_cols, fks = _ansi_pk_fk(engine, prefix, sch, table_set)
+
+    norm_cols = [{"table_name": c["table_name"], "column_name": c["column_name"],
+                 "data_type": _norm_databricks_type(c["data_type"]), "data_length": None,
+                 "nullable": c["is_nullable"] == "YES",
+                 "is_pk": c["column_name"] in pk_cols.get(c["table_name"], []),
+                 "ordinal": c["ordinal_position"],
+                 "uc_classification": uc_tags.get((c["table_name"], c["column_name"]))}
+                for c in raw_cols if c["table_name"] in table_set]
+    counts = {t: engine.scalar(f"SELECT COUNT(*) FROM {engine.ident(t)}") for t in tables}
+
+    fk_keys = {(f["child_table"], f["child_column"]) for f in fks}
+    fk_parents = {f["parent_table"] for f in fks}
+    inferred = _infer_lineage(engine, tables, norm_cols, pk_cols, fk_keys, fk_parents)
     return _persist_catalog(source_id, tables, norm_cols, counts, fks, inferred, username)
+
+
+def _norm_snowflake_type(t: str) -> str:
+    """Snowflake's information_schema.columns.data_type is already a normalised family name (not a raw
+    column-definition string like Databricks'/Postgres') - TEXT covers VARCHAR/STRING/CHAR, NUMBER
+    covers every exact-numeric type, FLOAT covers the two inexact ones."""
+    base = t.upper()
+    if base in ("TEXT",):
+        return "VARCHAR2"
+    if base in ("NUMBER", "FLOAT", "BOOLEAN"):
+        return "NUMBER"
+    if base == "DATE":
+        return "DATE"
+    if base.startswith("TIMESTAMP"):
+        return "TIMESTAMP"
+    return base   # VARIANT/ARRAY/OBJECT/GEOGRAPHY etc. fall outside scanner.READ_TYPES - metadata-only is fine
+
+
+def _discover_snowflake(source_id: int, username: str | None = None) -> dict:
+    """A Snowflake source is scoped to one database.schema (SnowflakeEngine.database/.schema, set when
+    the source was added - see rg/engines/snowflake.py), same depth as Databricks' catalog.schema, so
+    table names are stored bare here too and _ansi_pk_fk/_infer_lineage apply unchanged."""
+    engine = engines.for_source(source_id)
+    db_, sch = engine.database, engine.schema
+    prefix = f"{engine.ident(db_)}."
+
+    raw_cols = engine.query(
+        f"SELECT table_name, column_name, data_type, is_nullable, ordinal_position "
+        f"FROM {prefix}information_schema.columns "
+        f"WHERE table_schema = :s ORDER BY table_name, ordinal_position", {"s": sch})
+    tables = sorted({c["table_name"] for c in raw_cols})
+    tables = [t for t in tables if not any(t.upper().startswith(p) for p in config.EXCLUDED_TABLE_PREFIXES)]
+    table_set = set(tables)
+
+    pk_cols, fks = _ansi_pk_fk(engine, prefix, sch, table_set)
+
+    norm_cols = [{"table_name": c["table_name"], "column_name": c["column_name"],
+                 "data_type": _norm_snowflake_type(c["data_type"]), "data_length": None,
+                 "nullable": c["is_nullable"] == "YES",
+                 "is_pk": c["column_name"] in pk_cols.get(c["table_name"], []),
+                 "ordinal": c["ordinal_position"], "uc_classification": None}
+                for c in raw_cols if c["table_name"] in table_set]
+    counts = {t: engine.scalar(f"SELECT COUNT(*) FROM {engine.ident(t)}") for t in tables}
+
+    fk_keys = {(f["child_table"], f["child_column"]) for f in fks}
+    fk_parents = {f["parent_table"] for f in fks}
+    inferred = _infer_lineage(engine, tables, norm_cols, pk_cols, fk_keys, fk_parents)
+    return _persist_catalog(source_id, tables, norm_cols, counts, fks, inferred, username)
+
+
+def _norm_postgres_type(t: str) -> str:
+    """Postgres' information_schema.columns.data_type is lowercase and multi-word for several types
+    ('character varying', 'double precision', 'timestamp without time zone'...)."""
+    base = t.split("(", 1)[0].strip().lower()
+    if base in ("character varying", "text", "name", "citext"):
+        return "VARCHAR2"
+    if base == "character":
+        return "CHAR"
+    if base in ("smallint", "integer", "bigint", "numeric", "decimal", "real", "double precision", "boolean"):
+        return "NUMBER"
+    if base == "date":
+        return "DATE"
+    if base.startswith("timestamp"):
+        return "TIMESTAMP"
+    return t.upper()   # array/json/jsonb/uuid/bytea etc. fall outside scanner.READ_TYPES - metadata-only is fine
+
+
+def _discover_postgres(source_id: int, username: str | None = None) -> dict:
+    """A Postgres source is scoped to one database (selected at connect time, PostgresEngine has no
+    separate .catalog property) + schema (PostgresEngine.schema). Postgres' information_schema has no
+    cross-database catalog qualifier to prepend - it is always scoped to whichever database the
+    connection is on - so `prefix` is empty here, unlike Databricks/Snowflake."""
+    engine = engines.for_source(source_id)
+    sch = engine.schema
+
+    raw_cols = engine.query(
+        "SELECT table_name, column_name, data_type, is_nullable, ordinal_position "
+        "FROM information_schema.columns "
+        "WHERE table_schema = :s ORDER BY table_name, ordinal_position", {"s": sch})
+    tables = sorted({c["table_name"] for c in raw_cols})
+    tables = [t for t in tables if not any(t.upper().startswith(p) for p in config.EXCLUDED_TABLE_PREFIXES)]
+    table_set = set(tables)
+
+    pk_cols, fks = _ansi_pk_fk(engine, "", sch, table_set)
+
+    norm_cols = [{"table_name": c["table_name"], "column_name": c["column_name"],
+                 "data_type": _norm_postgres_type(c["data_type"]), "data_length": None,
+                 "nullable": c["is_nullable"] == "YES",
+                 "is_pk": c["column_name"] in pk_cols.get(c["table_name"], []),
+                 "ordinal": c["ordinal_position"], "uc_classification": None}
+                for c in raw_cols if c["table_name"] in table_set]
+    counts = {t: engine.scalar(f"SELECT COUNT(*) FROM {engine.ident(t)}") for t in tables}
+
+    fk_keys = {(f["child_table"], f["child_column"]) for f in fks}
+    fk_parents = {f["parent_table"] for f in fks}
+    inferred = _infer_lineage(engine, tables, norm_cols, pk_cols, fk_keys, fk_parents)
+    return _persist_catalog(source_id, tables, norm_cols, counts, fks, inferred, username)
+
+
+_DISCOVERERS.update({"DATABRICKS": _discover_databricks, "SNOWFLAKE": _discover_snowflake,
+                     "POSTGRES": _discover_postgres})
 
 
 def get_catalog(source_id: int) -> dict:
